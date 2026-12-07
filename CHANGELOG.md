@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.6.11-dev
+
+### Fixed
+
+- **A customization qui-sync can't read no longer gets overwritten.** If a rule has a customization saved by an older build, or by a newer one after you went back a version, Apply and auto-sync used to treat the rule as not customized and put the repo version into Qui. The rule is now left unchanged in Qui and listed under Needs review, where you can capture it again or drop it. Auto-sync names these rules in the log.
+
+### Security
+
+- **Your saved Qui API key and tokens stay with the address they were saved for.** When you change the Qui URL, a subscription's repo URL, or your Publish repository, the saved key or token is no longer reused for the new address. Type it again when you change the address. Testing a connection with the key field left blank works as before for the saved address.
+- **The API key is not sent to another server.** If your Qui address redirects to a different host, or from https to http, qui-sync now stops with a message telling you which address to use instead of following it.
+- **Subscribed repos can only supply rule files.** Files in a repo that are links to somewhere else are ignored, so a repo can't make qui-sync read other files in the container.
+- **Restore only reads the backup you picked.**
+- **Built with current Alpine security fixes.** The image now picks up Alpine's package updates at build time, which brings openssl 3.5.10 in place of 3.5.9.
+
 ## v0.6.10-dev
 
 ### Fixed

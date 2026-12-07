@@ -138,6 +138,22 @@ type restoreReq struct {
 	TargetInstanceID int    `json:"target_instance_id"` // where to restore to
 }
 
+// validBackupName reports whether name can be a backup directory as
+// listed by handleListBackups: one path element, not a dot entry, not
+// an in-progress .tmp directory. The name comes from the request and
+// is joined onto the backup directory, so anything that could walk out
+// of it is refused. Not tied to BackupTimestampLayout, so a snapshot
+// the user copied in under another name stays restorable.
+func validBackupName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
+		return false
+	}
+	return !strings.HasSuffix(name, ".tmp")
+}
+
 // handleRestoreBackup reads a backup and creates/updates rules in the
 // target Qui instance. Full restore — all fields including trackers.
 func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +164,11 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.InstanceID == 0 || req.Timestamp == "" || req.TargetInstanceID == 0 {
 		writeErr(w, 400, fmt.Errorf("instance_id, timestamp, and target_instance_id are required"))
+		return
+	}
+
+	if !validBackupName(req.Timestamp) {
+		writeErr(w, 400, fmt.Errorf("invalid backup timestamp %q", req.Timestamp))
 		return
 	}
 
@@ -178,7 +199,7 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 
 	created, updated, failed := 0, 0, 0
 	for _, f := range files {
-		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+		if !f.Type().IsRegular() || !strings.HasSuffix(f.Name(), ".json") {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(dir, f.Name()))

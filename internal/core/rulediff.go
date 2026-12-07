@@ -234,7 +234,9 @@ func walkLocalRules(repoDir string) ([]localRuleFile, error) {
 			return nil, err
 		}
 		for _, f := range files {
-			if f.IsDir() || filepath.Ext(f.Name()) != ".json" {
+			// Regular files only, as in listRepoRules: never follow a
+			// symlink out of the repo.
+			if !f.Type().IsRegular() || filepath.Ext(f.Name()) != ".json" {
 				continue
 			}
 			full := filepath.Join(catDir, f.Name())

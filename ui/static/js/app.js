@@ -2437,8 +2437,10 @@ function quiSyncApp() {
 
     async saveGitConfig() {
       try {
+        let tokenCleared = false;
+        const typedToken = !!this.pushTokenDraft;
         if (this.gitRemoteDraft) {
-          await this.apiFetch('/api/config/git-remote', {
+          const res = await this.apiFetch('/api/config/git-remote', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -2446,6 +2448,7 @@ function quiSyncApp() {
               display_name: this.repoDisplayNameDraft || '',
             }),
           });
+          tokenCleared = !!(res && res.token_cleared);
         }
         if (this.pushTokenDraft) {
           await this.apiFetch('/api/config/push-token', {
@@ -2457,7 +2460,11 @@ function quiSyncApp() {
         }
         await this.loadGitRemote();
         await this.loadRepoStatus();
-        this.toast('info', 'Git config saved.');
+        if (tokenCleared && !typedToken) {
+          this.toast('warn', 'Repository changed. The saved token was removed, so enter a token for the new repository before you push.');
+        } else {
+          this.toast('info', 'Git config saved.');
+        }
       } catch (e) {
         this.toast('error', 'Save failed: ' + e.message);
       }

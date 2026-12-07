@@ -266,6 +266,16 @@ func (s *Server) handleUpdateQuiConfig(w http.ResponseWriter, r *http.Request) {
 	s.cfgWriteMu.Lock()
 	defer s.cfgWriteMu.Unlock()
 	cfg := s.getConfig()
+	// The saved key belongs to the saved URL. Keeping it while the URL
+	// changes would send it to the new host on the next request, so a
+	// new URL needs the key typed again. Nothing to protect when no key
+	// is saved yet.
+	if req.APIKey == "" && !sameEndpoint(req.URL, cfg.Qui.URL) {
+		if saved, err := cfg.ResolveAPIKey(); err == nil && saved != "" {
+			writeErr(w, 400, fmt.Errorf("enter the API key again when changing the Qui URL"))
+			return
+		}
+	}
 	newCfg := *cfg
 	newCfg.Qui.URL = req.URL
 	// BrowserURL is always replaced (including with empty) so the
@@ -325,18 +335,23 @@ func (s *Server) handleTestQuiConfig(w http.ResponseWriter, r *http.Request) {
 	if url == "" {
 		url = cfg.Qui.URL
 	}
+	if url == "" {
+		writeErr(w, 400, fmt.Errorf("url is required (no draft URL and no saved URL)"))
+		return
+	}
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
-		// Fall back to whatever's currently configured — the resolved
-		// key (inline or file-backed) gives us the actual secret.
+		// Fall back to the saved key only when testing the saved URL.
+		// Sending the stored secret to a URL taken from the request
+		// would hand it to whatever host the caller names.
+		if !sameEndpoint(url, cfg.Qui.URL) {
+			writeErr(w, 400, fmt.Errorf("enter the API key to test a different Qui URL"))
+			return
+		}
 		resolved, err := cfg.ResolveAPIKey()
 		if err == nil {
 			apiKey = resolved
 		}
-	}
-	if url == "" {
-		writeErr(w, 400, fmt.Errorf("url is required (no draft URL and no saved URL)"))
-		return
 	}
 	client := core.NewQuiClient(url, apiKey)
 	instances, err := client.ListInstances(r.Context())
@@ -349,6 +364,16 @@ func (s *Server) handleTestQuiConfig(w http.ResponseWriter, r *http.Request) {
 		out = append(out, quiInstanceInfo{ID: qi.ID, Name: qi.Name})
 	}
 	writeJSON(w, 200, out)
+}
+
+// sameEndpoint reports whether two user-entered URLs name the same
+// endpoint, ignoring surrounding spaces, trailing slashes and case.
+// Used to decide whether a stored secret may be reused for a request.
+func sameEndpoint(a, b string) bool {
+	norm := func(s string) string {
+		return strings.ToLower(strings.TrimRight(strings.TrimSpace(s), "/"))
+	}
+	return norm(a) != "" && norm(a) == norm(b)
 }
 
 // handleDeleteQuiConfig clears the saved Qui URL + API key so the user

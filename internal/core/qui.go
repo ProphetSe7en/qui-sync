@@ -24,8 +24,29 @@ func NewQuiClient(baseURL, apiKey string) *QuiClient {
 	return &QuiClient{
 		baseURL: baseURL,
 		apiKey:  apiKey,
-		http:    &http.Client{Timeout: 30 * time.Second},
+		http: &http.Client{
+			Timeout:       30 * time.Second,
+			CheckRedirect: quiCheckRedirect,
+		},
 	}
+}
+
+// quiCheckRedirect follows a redirect only to the same host and never
+// from https to http. Go keeps custom headers such as X-API-Key on
+// redirects, including to another host, so a Qui URL that redirects
+// elsewhere would hand the API key to that host.
+func quiCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	prev := via[len(via)-1].URL
+	if !strings.EqualFold(req.URL.Host, prev.Host) {
+		return fmt.Errorf("Qui redirected to another host (%s); set the Qui URL to the address it redirects to", req.URL.Host)
+	}
+	if prev.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("Qui redirected from https to http; set the Qui URL to the https address")
+	}
+	return nil
 }
 
 // QuiInstance is the minimal shape we care about from Qui's /api/instances.

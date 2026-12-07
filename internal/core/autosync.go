@@ -211,7 +211,18 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 		nU := len(result.Updated)
 		nF := len(result.Failed)
 		nD := len(result.Deactivated)
-		log.Printf("[auto-sync] %s: %d created, %d updated, %d deactivated, %d failed", slug, nC, nU, nD, nF)
+		log.Printf("[auto-sync] %s: %d created, %d updated, %d deactivated, %d failed, %d need review", slug, nC, nU, nD, nF, len(result.NeedsReview))
+		// Rules held back for review are left unchanged in Qui. Name
+		// them, since auto-sync has no UI of its own: without this line
+		// a rule with an unreadable customization stops updating with
+		// no visible reason.
+		for _, nr := range result.NeedsReview {
+			kind := ""
+			if nr.Conflict != nil {
+				kind = nr.Conflict.Kind
+			}
+			log.Printf("[auto-sync] %s: %s held for review (%s), left unchanged in Qui; open it in the Subscribe tab", slug, nr.RepoPath, kind)
+		}
 		// Notifications for deactivations land in v0.5 with the proper
 		// agents pattern from docs/notification-agents-pattern.md —
 		// don't add a one-off Discord call here. Users see the result

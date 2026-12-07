@@ -242,6 +242,17 @@ func (s *Server) handleProbeSubscription(w http.ResponseWriter, r *http.Request)
 				writeErr(w, 400, fmt.Errorf("token required for token auth"))
 				return
 			}
+			// The stored token belongs to the saved repo URL. Probing a
+			// different URL with it would send the token to that host.
+			saved := s.getConsumerState().SubscriptionSnapshot(req.Slug)
+			if saved == nil {
+				writeErr(w, 400, fmt.Errorf("token required for token auth"))
+				return
+			}
+			if !sameEndpoint(url, saved.URL) {
+				writeErr(w, 400, fmt.Errorf("enter the token again to check a different repo URL"))
+				return
+			}
 			existing := filepath.Join(s.gitKeyDir(req.Slug), "token")
 			if _, err := os.Stat(existing); err != nil {
 				writeErr(w, 400, fmt.Errorf("token required for token auth"))
@@ -402,6 +413,11 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 			}
 		} else if _, err := os.Stat(auth.TokenFile); err != nil {
 			writeErr(w, 400, fmt.Errorf("no existing token to keep — provide a token"))
+			return
+		} else if !sameEndpoint(req.URL, existing.URL) {
+			// The stored token belongs to the old repo URL; keeping it
+			// would send it to the new host on the next pull.
+			writeErr(w, 400, fmt.Errorf("enter the token again when changing the repo URL"))
 			return
 		}
 	default:
@@ -836,6 +852,20 @@ func (s *Server) handleSetGitRemote(w http.ResponseWriter, r *http.Request) {
 	s.cfgWriteMu.Lock()
 	defer s.cfgWriteMu.Unlock()
 	cfg := s.getConfig()
+	// The saved push token belongs to the current remote. When the
+	// remote moves, delete it, so the next push cannot send it to the
+	// new host. The UI saves a freshly typed token right after this
+	// call; without one, the user is asked to enter it again.
+	tokenCleared := false
+	if oldURL, err := core.GetGitRemote(r.Context(), cfg.Paths().Repo); err == nil && !sameEndpoint(oldURL, req.URL) {
+		tokenPath := filepath.Join(filepath.Dir(s.cfgPath), "git-push-token")
+		if err := os.Remove(tokenPath); err == nil {
+			tokenCleared = true
+		} else if !os.IsNotExist(err) {
+			writeErr(w, 500, fmt.Errorf("delete token file: %w", err))
+			return
+		}
+	}
 	if err := core.SetupGitRepo(r.Context(), cfg.Paths().Repo, req.URL); err != nil {
 		writeErr(w, 500, err)
 		return
@@ -854,9 +884,10 @@ func (s *Server) handleSetGitRemote(w http.ResponseWriter, r *http.Request) {
 	s.cfg = &newCfg
 	s.mu.Unlock()
 	writeJSON(w, 200, map[string]any{
-		"status":       "ok",
-		"url":          req.URL,
-		"display_name": newCfg.RepoDisplayName,
+		"status":        "ok",
+		"url":           req.URL,
+		"display_name":  newCfg.RepoDisplayName,
+		"token_cleared": tokenCleared,
 	})
 }
 

@@ -32,7 +32,9 @@ FROM alpine:3.24
 
 # Runtime deps: ca-certificates (HTTPS to Qui), git (for sync subscriptions),
 # tzdata (timestamps in changelog), su-exec (drop privileges in entrypoint).
-RUN apk add --no-cache ca-certificates git tzdata su-exec && \
+# apk upgrade pulls Alpine security fixes published since the base tag.
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates git tzdata su-exec && \
     addgroup -g 100 users 2>/dev/null || true && \
     adduser -u 99 -G users -D -H -s /sbin/nologin nobody 2>/dev/null || true
 

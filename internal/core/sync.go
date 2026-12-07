@@ -353,7 +353,10 @@ func listRepoRules(cloneDir string) ([]repoRule, error) {
 			return nil, err
 		}
 		for _, f := range files {
-			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+			// Regular files only: a subscribed repo is third-party
+			// content, and a symlinked .json could point at any file
+			// in the container (the config directory, for one).
+			if !f.Type().IsRegular() || !strings.HasSuffix(f.Name(), ".json") {
 				continue
 			}
 			full := filepath.Join(catDir, f.Name())
@@ -800,26 +803,22 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 			cust, err := customize.LoadV2(cfg.Paths().State, slug, rr.Slug)
 			if err != nil {
 				cmu.Unlock()
-				// ErrUnsupportedV2Version surfaces when the on-disk
-				// file is in the v0.5 format (Phase F migration hasn't
-				// run yet, or the file was sideloaded). Treat as
-				// "not customized" so sync proceeds — Phase F's
-				// MaybeMigrate will archive the file on next boot and
-				// the UI will surface a "needs recreate" banner.
-				// Any OTHER load error is structural and gets the
-				// version_unsupported channel.
+				// A file this build cannot read (a v0.5-format holdover,
+				// a newer schema after a downgrade, or a corrupted file)
+				// routes the rule to NeedsReview. Applying plain upstream
+				// instead would overwrite the user's customized rule in
+				// Qui with no warning. The remedy is the same for every
+				// case: Re-capture or Drop in the conflict modal.
+				reason := err.Error()
 				if errors.Is(err, customize.ErrUnsupportedV2Version) {
-					// fall through with cust == nil; do NOT mark
-					// NeedsReview — the rule is just not-customized
-					// from sync's perspective today.
-				} else {
-					out.Conflict = &CustomizeConflict{
-						Kind:   "version_unsupported",
-						Reason: err.Error(),
-					}
-					result.NeedsReview = append(result.NeedsReview, out)
-					continue
+					reason = "This rule has a customization saved in a format this version of qui-sync cannot read. It was left unchanged in Qui. Open Customize and capture it again, or drop it to follow the repo."
 				}
+				out.Conflict = &CustomizeConflict{
+					Kind:   "version_unsupported",
+					Reason: reason,
+				}
+				result.NeedsReview = append(result.NeedsReview, out)
+				continue
 			}
 			if cust != nil {
 				applied, conflicts, err := customize.ApplyBridge(rr.Raw, cust)

@@ -161,7 +161,7 @@
 
             <label>Access token</label>
             <input class="input" type="password" x-model="pushTokenDraft"
-                   :placeholder="repoModal.editing ? 'Leave blank to keep the saved token' : 'GitHub fine-grained personal access token'"
+                   :placeholder="repoModal.editing ? 'Leave blank to keep the saved token (same repository only)' : 'GitHub fine-grained personal access token'"
                    autocomplete="new-password" data-1p-ignore data-lpignore="true">
           </div>
           <p class="dim" style="font-size:var(--font-xs); margin-top:10px; line-height:1.5">
@@ -1267,7 +1267,7 @@
           <label>API key</label>
           <div>
             <input class="input" type="password" x-model="quiDraft.apiKey" style="width:100%"
-                   placeholder="Leave blank to keep current key"
+                   placeholder="Leave blank to keep the saved key (same URL only)"
                    autocomplete="new-password" data-1p-ignore data-lpignore="true" spellcheck="false">
             <div class="dim" style="font-size:var(--font-xs); margin-top:4px">
               Use the <b>full API key</b> from Qui Settings → API Keys (not a Client Proxy key).
@@ -1816,7 +1816,7 @@
             <div style="grid-column:1/-1; display:contents">
               <label>Token</label>
               <input class="input" type="password" x-model="addSubDraft.token"
-                     :placeholder="addSubEditing ? 'Leave blank to keep existing token' : 'ghp_... (stored at /config/git-keys/&lt;slug&gt;/token, 0600)'"
+                     :placeholder="addSubEditing ? 'Leave blank to keep the saved token (same URL only)' : 'ghp_... (stored at /config/git-keys/&lt;slug&gt;/token, 0600)'"
                      autocomplete="new-password" data-1p-ignore data-lpignore="true" spellcheck="false">
             </div>
           </template>
