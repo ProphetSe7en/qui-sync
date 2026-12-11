@@ -59,6 +59,10 @@ No manual file editing needed. Config is auto-created on first run, and everythi
 - **Discord:** [`#qui-sync`](https://discordapp.com/channels/492590071455940612/1495687451531018352) on the [TRaSH Guides Discord](https://trash-guides.info/discord) (under Community Apps). Questions, usage help, feedback on the early-dev build.
 - **GitHub issues:** [prophetse7en/qui-sync/issues](https://github.com/prophetse7en/qui-sync/issues). Bug reports.
 
+## Sponsoring
+
+qui-sync is free and open source. If you like it and want to support its development, you can sponsor it on [GitHub Sponsors](https://github.com/sponsors/ProphetSe7en) or [Ko-fi](https://ko-fi.com/prophetse7en), once or monthly. Thank you either way.
+
 ## Disclaimer
 
 qui-sync is in early development and may contain bugs that could affect your Qui automations. Always **Backup** before applying a subscription update, and keep an extra snapshot of your Qui rules outside qui-sync until the project leaves early development.

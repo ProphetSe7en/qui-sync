@@ -39,6 +39,10 @@ function quiSyncApp() {
     excludedFromExport: new Set(),
     // Rule keys whose nested-field changes are expanded in the preview.
     expandedChangeDetails: new Set(),
+    // Incoming changes (rule files changed on GitHub, not in Qui) the
+    // user chose to publish their Qui version over, keyed by ruleKey.
+    overwriteIncoming: new Set(),
+    takingIncoming: false,
     exportComments: {},
     expandedExportComment: {},
     // After a successful export, stash the submitted note so the user
@@ -207,6 +211,13 @@ function quiSyncApp() {
       this.tab = t;
       localStorage.setItem('qui.tab', t);
     },
+    openSupport() {
+      this.setTab('settings');
+      // Wait a frame after the tab switch so the Settings section is laid
+      // out; scrolling straight from $nextTick lands on a hidden panel.
+      this.$nextTick(() => requestAnimationFrame(() =>
+        document.getElementById('settings-support')?.scrollIntoView({ behavior: 'smooth', block: 'center' })));
+    },
     saveScale() {
       localStorage.setItem('qui.scale', this.scale);
     },
@@ -236,7 +247,8 @@ function quiSyncApp() {
           title: opts.title || 'Confirm',
           body: opts.body || '',
           confirmLabel: opts.confirmLabel || 'Confirm',
-          cancelLabel: opts.cancelLabel || 'Cancel',
+          // An empty cancelLabel hides the button (a notice, not a question).
+          cancelLabel: opts.cancelLabel ?? 'Cancel',
           resolve,
         };
         this.$nextTick(() => {
@@ -902,7 +914,19 @@ function quiSyncApp() {
             });
           }
         }
-        entries.sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
+        // Same order as the server: by second, then by the sequence
+        // number of snapshots taken in the same second ("-2", "-10").
+        const key = (ts) => {
+          const base = ts.replace(/_before-(sync|restore)$/, '');
+          const m = base.match(/^(.{19})-(\d+)$/);
+          return m ? [m[1], Number(m[2])] : [base, 1];
+        };
+        entries.sort((a, b) => {
+          const [ta, sa] = key(a.timestamp);
+          const [tb, sb] = key(b.timestamp);
+          if (ta !== tb) return ta < tb ? 1 : -1;
+          return sb - sa;
+        });
       } catch (e) {
         // fall through with empty list
       }
@@ -1108,6 +1132,14 @@ function quiSyncApp() {
       }
     },
 
+    // backupLabel turns a backup folder name into what the list shows:
+    // the time, plus why it was taken when qui-sync took it on its own.
+    backupLabel(name) {
+      const m = /^(.*)_(before-sync|before-restore)$/.exec(name || '');
+      if (!m) return name || '';
+      return m[1] + (m[2] === 'before-restore' ? ' (before restore)' : ' (before sync)');
+    },
+
     async restoreBackup(sourceInstanceID, bk) {
       const target = this.instances.find((i) => i.qui_instance_id === bk._restoreTarget);
       const targetLabel = target ? target.qui_name : 'instance #' + bk._restoreTarget;
@@ -1117,15 +1149,16 @@ function quiSyncApp() {
         return src ? src.qui_name : 'instance #' + sourceInstanceID;
       })();
       const crossWarning = isCrossInstance
-        ? '⚠ Cross-instance restore — these rules were taken from ' + sourceLabel +
+        ? '⚠ Cross-instance restore: these rules were taken from ' + sourceLabel +
           ' but will land in ' + targetLabel + '. This is a migration, not a same-instance recovery.\n\n'
         : '';
       const ok = await this.confirm({
         title: isCrossInstance ? 'Migrate backup to a different instance?' : 'Restore backup?',
         body: crossWarning +
-              'Restore ' + bk.rule_count + ' rules from backup ' + bk.timestamp +
-              ' to ' + targetLabel +
-              '. Existing rules with matching names will be overwritten. New rules will be created.',
+              'Restore ' + bk.rule_count + ' rules from backup ' + this.backupLabel(bk.timestamp) +
+              ' to ' + targetLabel + '.\n\n' +
+              'A rule that still exists there is replaced: matched by id and name, or by a name only one rule has. The rest are created. Where two rules share a name and cannot be told apart, the restore says so and leaves them alone.\n\n' +
+              ' The rules in ' + targetLabel + ' are backed up first, so changed rules can be put back from that backup. Rules the restore creates stay until you delete them.',
         confirmLabel: isCrossInstance ? 'Migrate' : 'Restore',
       });
       if (!ok) return;
@@ -1140,8 +1173,32 @@ function quiSyncApp() {
             target_instance_id: bk._restoreTarget,
           }),
         });
-        this.toast('info', 'Restored: ' + r.created + ' created, ' + r.updated + ' updated' +
-                  (r.failed ? ', ' + r.failed + ' failed' : ''));
+        const summary = 'Restored: ' + r.created + ' created, ' + r.updated + ' updated' +
+                  (r.failed ? ', ' + r.failed + ' failed' : '') +
+                  (r.backup ? '. Previous rules saved as backup ' + this.backupLabel(r.backup) : '');
+        await this.loadBackups();
+        // Rules the restore created have new ids in Qui. Planning again
+        // links subscribed rules to them and shows what is still missing.
+        // Only plans still set to the restored instance: planSub plans
+        // against the instance chosen in the "Sync to" picker.
+        for (const [slug, plan] of Object.entries(this.planBySub)) {
+          if (plan && plan.qui_instance_id === bk._restoreTarget &&
+              this.selectedInstanceBySub[slug] === bk._restoreTarget) {
+            this.planSub(slug);
+          }
+        }
+        if (r.failed) {
+          const lines = (r.errors || []).map((e) => '• ' + e.rule + ': ' + e.error);
+          // Not awaited: the dialog only reports, nothing waits on it.
+          this.confirm({
+            title: 'Some rules were not restored',
+            body: summary + '.\n\n' + lines.join('\n'),
+            confirmLabel: 'OK',
+            cancelLabel: '',
+          });
+        } else {
+          this.toast('info', summary);
+        }
       } catch (e) {
         this.toast('error', 'Restore failed: ' + e.message);
       } finally {
@@ -1549,7 +1606,7 @@ function quiSyncApp() {
       }
     },
 
-    // ---- Customize toggle + Detect-changes flow (Phase 1.3) ----
+    // ---- Customize toggle + Detect-changes flow ----
 
     // toggleCustomizing flips the per-rule Customize flag. ON enables
     // Detect-changes + Open-in-Qui affordances. OFF cascades to
@@ -1657,7 +1714,7 @@ function quiSyncApp() {
         // diff matches what a re-run /setup-diff would produce —
         // NOT what the modal previewed if Qui state has shifted in
         // between (user editing in another tab between Detect and
-        // Save). Phase 1.4 polish: pass a base_live_sha back from
+        // Save). Possible improvement: pass a base_live_sha back from
         // setup-diff and have /capture reject if it changed, so
         // preview→save is bit-stable instead of "compute-stable".
         const resp = await this.apiFetch('/api/subscriptions/' + m.slug + '/rules/' + encodeURIComponent(m.rule.slug) + '/capture', {
@@ -1675,8 +1732,13 @@ function quiSyncApp() {
         if (resp.has_changes) {
           m.rule.has_customization = true;
           this.toast('info', 'Customization saved for ' + m.rule.name + '.');
+          // The capture also took the live rule as the new baseline,
+          // so the row's status changes. Reload the plan to show it.
+          this.planSub(m.slug);
         } else {
-          this.toast('info', 'No changes to capture — your Qui rule matches upstream already.');
+          m.rule.has_customization = false;
+          this.toast('info', 'Your Qui rule matches the repo, so it follows the repo again.');
+          this.planSub(m.slug);
         }
         this.closeCaptureModal();
       } catch (e) {
@@ -1692,7 +1754,7 @@ function quiSyncApp() {
     // opens conflictModal with the stored customization + the
     // conflict reason from the last apply.
     //
-    // For Phase 1.3 v1, the modal offers three actions:
+    // The modal offers three actions:
     //   - Re-capture: open Qui in a new tab, then the user can run
     //                 Detect changes again with fresh live state
     //   - Drop:       call /reset to delete the customization
@@ -1700,7 +1762,7 @@ function quiSyncApp() {
     //                 surface the same conflict again
     //
     // A 3-way diff visualisation (upstream-old vs upstream-new vs
-    // your-edits) is deferred to Phase 1.4 polish — for v1, the
+    // your-edits) is not built yet; for now the
     // user has the conflict reason + their stored diff and can
     // make a decision from that.
     conflictModal: {
@@ -1803,7 +1865,7 @@ function quiSyncApp() {
     // configured, in which case the template short-circuits the
     // button render entirely.
     //
-    // instanceID is accepted for forward compatibility (Phase 2 may
+    // instanceID is accepted for forward compatibility (a later version may
     // use it for per-instance deep links) but currently unused —
     // Qui's automations page is single per server.
     quiAutomationsURL(instanceID) {
@@ -1927,24 +1989,40 @@ function quiSyncApp() {
     // links or when the user wants a clean slate before picking each
     // row by hand. Skipped rows are NOT changed — Skip is its own
     // explicit "leave this alone" decision.
-    bulkSetAllCreateNew(slug) {
+    async bulkSetAllCreateNew(slug) {
       const plan = this.planBySub[slug];
       if (!plan) return;
-      let changed = 0;
-      for (const r of plan.rules) {
-        if (r.action === 'skip') continue;
-        if (r.action !== 'create_new' || r.qui_rule_id) {
-          r.action = 'create_new';
-          r.qui_rule_id = 0;
-          // Bulk-reset is an explicit user action; clear the auto-
-          // match / state breadcrumb so the source-hint reflects the
-          // new manual state.
-          r.from_state = false;
-          r.link_suggestion = { match_type: 'manual', confidence: 'high' };
-          changed++;
+      const rules = plan.rules.filter((r) => r.action !== 'skip' && (r.action !== 'create_new' || r.qui_rule_id));
+      if (rules.length === 0) {
+        this.toast('info', 'Already all set to Create new.');
+        return;
+      }
+      // Saved like a single link change, so Apply creates these rules
+      // as asked instead of treating the old links as still current.
+      let failed = 0;
+      for (const r of rules) {
+        try {
+          await this.apiFetch('/api/subscriptions/' + slug + '/rules/decision', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              repo_path: r.repo_path,
+              qui_instance_id: plan.qui_instance_id,
+              action: 'create_new',
+              qui_rule_id: 0,
+            }),
+          });
+        } catch (e) {
+          failed++;
         }
       }
-      this.toast('info', changed === 0 ? 'Already all set to Create new.' : 'Reset ' + changed + ' rule' + (changed === 1 ? '' : 's') + ' to Create new.');
+      await this.planSub(slug);
+      const done = rules.length - failed;
+      if (failed > 0) {
+        this.toast('error', 'Set ' + done + ' of ' + rules.length + ' rules to Create new; ' + failed + ' could not be saved.');
+      } else {
+        this.toast('info', 'Set ' + done + ' rule' + (done === 1 ? '' : 's') + ' to Create new.');
+      }
     },
 
     // toggleRuleSkip flips a rule between visible (create_new /
@@ -1969,11 +2047,17 @@ function quiSyncApp() {
       } else {
         nextAction = 'skip';
       }
-      const prev = { action: rule.action, qui_rule_id: rule.qui_rule_id, from_state: rule.from_state };
+      const prev = { action: rule.action, qui_rule_id: rule.qui_rule_id, from_state: rule.from_state, status: rule.status, link_suggestion: rule.link_suggestion };
       rule.action = nextAction;
       rule.qui_rule_id = nextQuiID;
       rule.from_state = true; // state now reflects this decision
-      rule.link_suggestion = { match_type: 'manual', confidence: 'high' };
+      // Skipping keeps the link on the server. Remember it here too, so
+      // including the rule again returns to the same Qui rule instead
+      // of creating a new one.
+      const keepID = nextAction === 'skip' ? prev.qui_rule_id : nextQuiID;
+      rule.link_suggestion = keepID
+        ? { match_type: 'manual', qui_rule_id: keepID, confidence: 'high' }
+        : { match_type: 'manual', confidence: 'high' };
       try {
         await this.apiFetch('/api/subscriptions/' + slug + '/rules/decision', {
           method: 'PUT',
@@ -1992,8 +2076,15 @@ function quiSyncApp() {
         rule.action = prev.action;
         rule.qui_rule_id = prev.qui_rule_id;
         rule.from_state = prev.from_state;
+        rule.status = prev.status;
+        rule.link_suggestion = prev.link_suggestion;
         this.toast('error', 'Save failed: ' + e.message);
+        return;
       }
+      // Included again: plan once more for the rule's real status (a
+      // rule changed in Qui must not show as a plain update and be
+      // picked up by Apply).
+      if (nextAction !== 'skip') await this.planSub(slug);
     },
 
     // includePlanRule is the inverse of toggleRuleSkip for the
@@ -2005,11 +2096,113 @@ function quiSyncApp() {
       await this.toggleRuleSkip(slug, rule);
     },
 
+    // planRuleIncluded decides whether "Apply" sends a rule. Rules
+    // changed in Qui (or missing there) are never part of the bulk
+    // apply: they have their own buttons, so a click on Apply cannot
+    // overwrite an edit the user made in Qui. Up-to-date rules have
+    // nothing to send unless the user changed something here.
+    planRuleIncluded(rule) {
+      if (['changed_in_qui', 'update_and_changed', 'missing_in_qui'].includes(rule.status)) return false;
+      if (rule.status === 'up_to_date' && !rule._touched) return false;
+      return true;
+    },
+
+    ruleStatusLabel(rule) {
+      return {
+        update_available: 'Update available',
+        changed_in_qui: 'Changed in Qui',
+        update_and_changed: 'Update + your change',
+        missing_in_qui: 'Missing in Qui',
+        needs_review: 'Needs review',
+      }[rule.status] || '';
+    },
+
+    ruleStatusTitle(rule) {
+      const sug = rule.link_suggestion || {};
+      if (rule.status === 'missing_in_qui' && sug.match_type === 'name' && sug.qui_rule_id) {
+        return 'The Qui rule this was linked to no longer exists. "' + (sug.name || rule.name) + '" (#' + sug.qui_rule_id + ') in Qui has the same name, but it differs from what qui-sync last applied, so it was not linked on its own. Pick it in the link column to link to it, or pick "Create new".';
+      }
+      return {
+        update_available: 'The repo version of this rule changed since it was last applied. Apply to update it.',
+        changed_in_qui: 'This rule was changed in Qui since qui-sync last updated it. qui-sync leaves it alone until you choose.',
+        update_and_changed: 'The repo has an update for this rule, and the rule was also changed in Qui. qui-sync leaves it alone until you choose.',
+        missing_in_qui: 'The Qui rule this was linked to no longer exists. Pick "Create new" in the link column to add it again.',
+        needs_review: (rule.conflict && rule.conflict.reason) || 'Your saved changes to this rule cannot be applied to the new repo version.',
+      }[rule.status] || '';
+    },
+
+    ruleStatusClass(rule) {
+      if (rule.status === 'changed_in_qui' || rule.status === 'update_and_changed' || rule.status === 'needs_review') return 'badge-amber';
+      if (rule.status === 'missing_in_qui') return 'badge-red';
+      return '';
+    },
+
+    // keepMyVersion opens the capture preview for a rule changed in
+    // Qui. When the repo also has an update waiting, it says first that
+    // keeping the Qui version leaves that update out.
+    async keepMyVersion(slug, rule) {
+      if (rule.status === 'update_and_changed') {
+        const ok = await this.confirm({
+          title: 'Keep your version?',
+          body: 'The repo has an update for ' + rule.name + ' that is not in Qui yet. ' +
+                'Keeping your version saves the whole rule as it is in Qui, including the settings this update would change. ' +
+                'Those settings then stay as they are in Qui; later repo changes to other settings are still applied.',
+          confirmLabel: 'Keep my version',
+        });
+        if (!ok) return;
+      }
+      await this.detectChanges(slug, rule);
+    },
+
+    // useRepoVersion applies one rule that was changed in Qui, after
+    // asking. Preserved fields (trackers, enabled, intervals) stay.
+    async useRepoVersion(slug, rule) {
+      const plan = this.planBySub[slug];
+      if (!plan) return;
+      const ok = await this.confirm({
+        title: 'Use the repo\'s version?',
+        body: 'Your changes to ' + rule.name + ' in Qui are replaced with the repo\'s version. ' +
+              'Your trackers, enabled state and intervals stay. A backup of the instance is taken first.',
+        confirmLabel: 'Use the repo\'s version',
+      });
+      if (!ok) return;
+      this.applying[slug] = true;
+      try {
+        const result = await this.apiFetch('/api/subscriptions/' + slug + '/apply', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            qui_instance_id: plan.qui_instance_id,
+            decisions: [{
+              repo_path: rule.repo_path,
+              action: 'update_existing',
+              qui_rule_id: rule.qui_rule_id,
+              sort_order_override: rule.sort_order_from === 'override' ? rule.sort_order : null,
+              auto_sync: !!rule.auto_sync,
+            }],
+          }),
+        });
+        const failed = (result.failed || [])[0] || (result.needs_review || [])[0];
+        if (failed) {
+          this.toast('error', rule.name + ': ' + (failed.error || (failed.conflict && failed.conflict.reason) || 'not applied'), 20000);
+        } else {
+          this.toast('info', rule.name + ' now uses the repo\'s version.');
+        }
+        await this.planSub(slug);
+      } catch (e) {
+        this.toast('error', 'Apply failed: ' + e.message);
+      } finally {
+        this.applying[slug] = false;
+      }
+    },
+
     setRulePriority(slug, rule, value) {
       const n = parseInt(value, 10);
       if (isNaN(n)) return;
       rule.sort_order = n;
       rule.sort_order_from = 'override';
+      // An up-to-date rule is left out of Apply unless the user
+      // changed something on it here.
+      rule._touched = true;
     },
 
     // describeMatchSource is the under-dropdown hint that tells the
@@ -2022,6 +2215,12 @@ function quiSyncApp() {
     // The state path is highlighted in blue; everything else stays in
     // the muted text color so the row doesn't look busy.
     describeMatchSource(rule) {
+      if (rule.relinked) return '✓ linked again: the Qui rule has a new id';
+      if (rule.status === 'missing_in_qui') {
+        const sug = rule.link_suggestion || {};
+        if (sug.match_type === 'name' && sug.qui_rule_id) return 'linked rule is gone; same name: #' + sug.qui_rule_id;
+        return 'linked rule is gone';
+      }
       if (rule.from_state) return '✓ remembered from last apply';
       const m = (rule.link_suggestion || {}).match_type;
       if (m === 'name') return 'auto-matched by name';
@@ -2049,9 +2248,12 @@ function quiSyncApp() {
       } else {
         return; // unknown value, ignore
       }
-      const prev = { action: rule.action, qui_rule_id: rule.qui_rule_id, from_state: rule.from_state };
+      const prev = { action: rule.action, qui_rule_id: rule.qui_rule_id, from_state: rule.from_state, status: rule.status };
       rule.action = nextAction;
       rule.qui_rule_id = nextQuiID;
+      // The link changed, so the old status no longer applies. The
+      // server clears its hashes too; the next Plan shows the new one.
+      rule.status = '';
       rule.from_state = true;
       rule.link_suggestion = { match_type: 'manual', confidence: 'high' };
       try {
@@ -2071,6 +2273,7 @@ function quiSyncApp() {
         rule.action = prev.action;
         rule.qui_rule_id = prev.qui_rule_id;
         rule.from_state = prev.from_state;
+        rule.status = prev.status;
         this.toast('error', 'Save failed: ' + e.message);
         return;
       }
@@ -2080,8 +2283,12 @@ function quiSyncApp() {
       const plan = this.planBySub[slug];
       if (!plan) return;
       const visible = this.filteredPlanRules(slug);
+      const included = visible.filter((r) => this.planRuleIncluded(r));
       const counts = { create_new: 0, update_existing: 0, skip: 0 };
-      for (const r of visible) counts[r.action] = (counts[r.action] || 0) + 1;
+      for (const r of included) counts[r.action] = (counts[r.action] || 0) + 1;
+      const upToDate = visible.filter((r) => r.status === 'up_to_date' && !r._touched).length;
+      const changed = visible.length - included.length - upToDate;
+      const touchedLeftOut = visible.filter((r) => r._touched && !this.planRuleIncluded(r)).length;
       const inst = this.instances.find((i) => i.qui_instance_id === plan.qui_instance_id);
       // Apply only sends the visible (filtered) rules. If a category
       // filter is active, surface the implication so the user can't be
@@ -2098,6 +2305,9 @@ function quiSyncApp() {
         create: counts.create_new,
         update: counts.update_existing,
         skip: counts.skip,
+        upToDate,
+        changed,
+        touchedLeftOut,
         filterActive,
         filterCategory,
         visibleCount: visible.length,
@@ -2112,7 +2322,7 @@ function quiSyncApp() {
       this.applyModal.open = false;
       this.applying[slug] = true;
       try {
-        const visible = this.filteredPlanRules(slug);
+        const visible = this.filteredPlanRules(slug).filter((r) => this.planRuleIncluded(r));
         const decisions = visible.map((r) => ({
           repo_path: r.repo_path,
           action: r.action,
@@ -2358,17 +2568,6 @@ function quiSyncApp() {
       }
     },
 
-    async applyToQui() {
-      try {
-        await this.apiFetch('/api/repo/apply-to-qui', { method: 'POST' });
-        this.toast('info', 'Local repo linked. Switch to the Subscribe tab → expand "__local__" → select instance → Plan → Apply.');
-        this.setTab('subscribe');
-        await this.loadSubscriptions();
-      } catch (e) {
-        this.toast('error', 'Apply setup failed: ' + e.message);
-      }
-    },
-
     async pullRepo() {
       this.pullingRepo = true;
       try {
@@ -2591,6 +2790,84 @@ function quiSyncApp() {
       }
     },
 
+    // incomingList is the preview's rule files that changed on GitHub
+    // without going through Qui (a merged pull request, for one).
+    incomingList() {
+      return (this.diff && this.diff.incoming) || [];
+    },
+
+    incomingKey(e) {
+      return e.not_in_qui ? `${e.instance_id}:new:${e.Category}/${e.file}` : this.ruleKey(e);
+    },
+
+    incomingLabel(e) {
+      if (e.not_in_qui) return 'New rule, not in your Qui';
+      if (e.deleted_in_repo) return 'Deleted on GitHub';
+      if (e.renamed_in_repo) return `Renamed on GitHub to ${e.file}` + (e.qui_changed ? ', and changed in your Qui' : '');
+      if (e.qui_changed) return `Changed on GitHub (${e.file}) and in your Qui`;
+      return 'Changed on GitHub';
+    },
+
+    incomingTakeLabel(e) {
+      return e.deleted_in_repo ? 'Stop sharing it' : 'Take into my Qui';
+    },
+
+    isOverwriteIncoming(e) {
+      return this.overwriteIncoming.has(this.ruleKey(e));
+    },
+
+    // toggleOverwriteIncoming marks a rule to have the user's Qui version
+    // published over the GitHub change on the next Commit export.
+    toggleOverwriteIncoming(e) {
+      const key = this.ruleKey(e);
+      const next = new Set(this.overwriteIncoming);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      this.overwriteIncoming = next;
+    },
+
+    // takeIncoming writes the GitHub version of the given rules into
+    // the maintainer's Qui, after a confirm that lists them.
+    async takeIncoming(entries) {
+      const list = (entries || []).filter((e) => !this.isOverwriteIncoming(e));
+      if (!list.length) return;
+      const names = list.map((e) => `• ${e.Category}/${e.Name}` +
+        (e.not_in_qui ? ' (new)' : e.deleted_in_repo ? ' (deleted on GitHub: stop sharing it)' : '')).join('\n');
+      const created = list.some((e) => e.not_in_qui);
+      const unshare = list.some((e) => e.deleted_in_repo);
+      const ok = await this.confirm({
+        title: list.length === 1 ? 'Take this rule into your Qui?' : `Take ${list.length} rules into your Qui?`,
+        body: names + '\n\nqui-sync backs up the rules in Qui first. Your trackers and on/off settings stay as they are, and the GitHub priority becomes your priority for the published file.' +
+          (created ? ' New rules are created switched off, with placeholder trackers: set your trackers in Qui before turning them on.' : '') +
+          (unshare ? ' A rule deleted on GitHub stays in your Qui as it is and is no longer published.' : ''),
+        confirmLabel: 'Take into my Qui',
+        cancelLabel: 'Cancel',
+      });
+      if (!ok) return;
+      this.takingIncoming = true;
+      try {
+        const res = await this.apiFetch('/api/repo/take', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: list.map((e) => ({ instance_id: e.instance_id, qui_id: e.not_in_qui ? 0 : e.QuiID, file: e.file })),
+          }),
+        });
+        const done = (res.updated || 0) + (res.created || 0) + (res.unshared || 0);
+        const failed = res.failed || [];
+        if (failed.length) {
+          this.toast('error', `${done} taken, ${failed.length} failed: ` + failed.map((f) => `${f.file}: ${f.error}`).join('; '));
+        } else {
+          this.toast('info', `${done} rule${done === 1 ? '' : 's'} taken into your Qui` +
+            (res.backups && res.backups.length ? ' (backup ' + res.backups.join(', ') + ').' : '.'));
+        }
+        await this.preview();
+      } catch (e) {
+        this.toast('error', 'Take failed: ' + e.message);
+      } finally {
+        this.takingIncoming = false;
+      }
+    },
+
     // ruleKey is the stable identifier shared with the backend's
     // ExportOptions.Include / Comments maps. Format MUST match
     // internal/core/export.go::ruleKey to avoid a silent drift.
@@ -2783,9 +3060,19 @@ function quiSyncApp() {
     },
 
     async runExport() {
+      // Rules whose GitHub version the user chose to replace with their
+      // own ("Publish mine"). Named in the confirm, since this undoes a
+      // change someone else made.
+      const overwriteEntries = this.incomingList()
+        .filter((e) => !e.not_in_qui && this.overwriteIncoming.has(this.ruleKey(e)));
+      let body = 'Writes the ticked changes to your local copy of the repository and commits them there. Files are backed up before they are replaced. Nothing goes to GitHub until you push.';
+      if (overwriteEntries.length > 0) {
+        body += '\n\nYour version replaces the GitHub version of:\n' +
+          overwriteEntries.map((e) => '• ' + e.Name).join('\n');
+      }
       const ok = await this.confirm({
         title: 'Commit export?',
-        body: 'Write pending changes to the share-repo on disk. Files are backed up before overwrite. This does not push to git — you still commit manually.',
+        body,
         confirmLabel: 'Commit export',
         cancelLabel: 'Cancel',
       });
@@ -2797,10 +3084,7 @@ function quiSyncApp() {
         const note = (this.exportNote || '').trim();
 
         // Build the include filter from the current diff minus
-        // anything the user has unchecked. If the preview was empty
-        // somehow (shouldn't happen — button only renders for non-empty
-        // diffs) fall back to no filter, which preserves the legacy
-        // behaviour of "export everything Qui reports".
+        // anything the user has unchecked.
         const allKeys = this.diffRuleKeys();
         const includeKeys = allKeys.filter(k => !this.excludedFromExport.has(k));
         const skippedCount = allKeys.length - includeKeys.length;
@@ -2816,21 +3100,23 @@ function quiSyncApp() {
           if (v) commentsPayload[k] = v;
         }
 
-        const body = { note };
-        if (allKeys.length > 0) {
-          // Always send Include when we have a real preview so the
-          // backend knows the user reviewed the list — empty array is
-          // valid ("nothing this round").
-          body.include = includeKeys;
-        }
+        // Always send Include, even empty: only what the preview showed
+        // is written. Without it the backend writes everything, which
+        // would publish a change made in Qui after the preview.
+        const req = { note, include: includeKeys };
         if (Object.keys(commentsPayload).length > 0) {
-          body.comments = commentsPayload;
+          req.comments = commentsPayload;
+        }
+        // Rules changed on GitHub that the user chose to publish their
+        // own version over. The backend leaves every other one alone.
+        if (overwriteEntries.length > 0) {
+          req.overwrite = overwriteEntries.map((e) => this.ruleKey(e));
         }
 
         this.diff = await this.apiFetch('/api/export/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
+          body: JSON.stringify(req),
         });
         // Clear the note draft and stash the submitted text so
         // "Edit note" can pre-fill with it if the user needs to fix
@@ -2840,6 +3126,7 @@ function quiSyncApp() {
           this.exportNote = '';
           this.editingExportNote = false;
           this.resetExportSelection();
+          this.overwriteIncoming = new Set();
         }
         await this.loadChangelog();
         await this.loadRepoStatus();
@@ -2848,9 +3135,11 @@ function quiSyncApp() {
           // The latter is its own kind of no-op worth flagging so the
           // user understands they didn't accidentally commit something.
           if (includeKeys.length === 0 && allKeys.length > 0) {
-            this.toast('info', 'Nothing committed — every change was deselected.');
+            this.toast('info', 'Nothing committed: every change was deselected.');
+          } else if (this.incomingList().length > 0) {
+            this.toast('info', 'Nothing committed. The changes on GitHub are still listed: take them into your Qui, or tick "Publish mine".');
           } else {
-            this.toast('info', 'Nothing to commit — local rules already in sync with Qui.');
+            this.toast('info', 'Nothing to commit: your local copy already matches Qui.');
           }
         } else {
           const total =
@@ -2863,7 +3152,7 @@ function quiSyncApp() {
           const skipMsg = skippedCount > 0
             ? ' (' + skippedCount + ' deselected and left for next time)'
             : '';
-          this.toast('info', 'Export committed — ' + total + ' change' + (total === 1 ? '' : 's') + gitMsg + skipMsg + '.');
+          this.toast('info', 'Export committed: ' + total + ' change' + (total === 1 ? '' : 's') + gitMsg + skipMsg + '.');
         }
       } catch (e) {
         this.toast('error', 'Export failed: ' + e.message);
@@ -2907,7 +3196,7 @@ function quiSyncApp() {
         this.editingExportNote = false;
         await this.loadChangelog();
         await this.loadRepoStatus();
-        const gitMsg = r && r.git_committed ? ' — new git commit created, push when ready' : '';
+        const gitMsg = r && r.git_committed ? '. New git commit created, push when ready' : '';
         this.toast('info', 'Note updated' + gitMsg + '.');
       } catch (e) {
         this.toast('error', 'Note update failed: ' + e.message);

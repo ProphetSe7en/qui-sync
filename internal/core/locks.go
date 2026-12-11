@@ -24,6 +24,16 @@ func lockForRepo(repoDir string) *sync.Mutex {
 	return m
 }
 
+// LockRepo takes the repository lock that export, Take, pull, push and
+// reset hold, and returns the unlock. Callers that load, change and save
+// the maintainer state hold it too, or a save made while an export runs
+// is lost when the export saves its own copy.
+func LockRepo(cfg *Config) func() {
+	m := lockForRepo(cfg.Paths().Repo)
+	m.Lock()
+	return m.Unlock
+}
+
 // instanceBackupLocks serializes CreateBackup calls per Qui instance ID.
 // CreateBackup names its destination by `time.Now().Format("...")` at
 // second resolution, so two firings inside the same second on the same

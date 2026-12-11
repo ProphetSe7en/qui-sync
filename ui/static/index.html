@@ -19,7 +19,12 @@
 <body x-data="quiSyncApp()" :data-scale="scale">
 
 <nav class="topnav">
-  <div class="logo">qui-sync</div>
+  <div class="brand">
+    <div class="logo">qui-sync</div>
+    <!-- Version, author and Support link. Muted on purpose: the Support
+         link leads to Settings > Support, no banners or reminders. -->
+    <div class="brand-sub"><span x-show="health.version" x-text="'v' + health.version"></span> <span x-show="health.version" aria-hidden="true">&middot;</span> Built by <a href="https://github.com/ProphetSe7en" target="_blank" rel="noopener" class="brand-sub-link">ProphetSe7en</a><br><a href="#" class="brand-support" title="Support the project" @click.prevent="openSupport()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>Support project</a></div>
+  </div>
   <div class="tabs">
     <div class="tab" :class="tab==='backup'    && 'active'" @click="setTab('backup')">Backup</div>
     <div class="tab" :class="tab==='subscribe' && 'active'" @click="setTab('subscribe')">Subscribe</div>
@@ -27,7 +32,6 @@
     <div class="tab" :class="tab==='settings'  && 'active'" @click="setTab('settings')">Settings</div>
   </div>
   <div class="right">
-    <span x-show="health.status==='ok'"><span class="dot dot-ok"></span>v<span x-text="health.version"></span></span>
     <span x-show="health.status==='err'"><span class="dot dot-err"></span>offline</span>
     <!-- Username + Logout when authenticated; "Local" badge when reaching
          via Trusted-Networks bypass; nothing in auth=none mode. -->
@@ -360,9 +364,65 @@
         <template x-if="loading.export">
           <div class="empty dim">Running export against Qui…</div>
         </template>
+        <!-- Rule files that changed on GitHub without going through
+             Qui (a merged pull request, for one). Export leaves them as
+             they are; the maintainer takes them into Qui, or ticks
+             "Publish mine" to put the Qui version back on purpose. -->
+        <template x-if="diff && incomingList().length">
+          <div class="incoming-panel" style="border:1px solid var(--border-subtle); border-radius:var(--radius); padding:10px 12px; margin-bottom:12px">
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px">
+              <b>Changes on GitHub not in your Qui (<span x-text="incomingList().length"></span>)</b>
+              <div style="flex:1"></div>
+              <button type="button" class="btn btn-sm" x-show="incomingList().length > 1"
+                      @click="takeIncoming(incomingList())" :disabled="takingIncoming">Take all into my Qui</button>
+            </div>
+            <div class="dim" style="font-size:var(--font-xs); margin-bottom:8px">
+              These files were changed in the repository some other way, usually a merged pull request.
+              Publishing leaves them as they are. Take them into your Qui, or tick "Publish mine" to replace them with your version.
+            </div>
+            <ul>
+              <template x-for="e in incomingList()" :key="incomingKey(e)">
+                <li class="diff-row">
+                  <span class="diff-row-content">
+                    <span x-text="e.Category"></span>/<b x-text="e.Name"></b>
+                    <span class="dim" style="font-size:var(--font-xs); margin-left:6px" x-text="incomingLabel(e)"></span>
+                    <span x-show="!e.not_in_qui && changedFieldsLabel(e) && !hasChangeDetails(e)"
+                          class="dim" style="font-size:var(--font-xs); margin-left:6px"
+                          x-text="'your Qui → GitHub ' + changedFieldsLabel(e)"
+                          :title="changedFieldsTitle(e)"></span>
+                    <button type="button"
+                            x-show="hasChangeDetails(e)"
+                            class="diff-detail-toggle dim"
+                            @click="toggleChangeDetails(e)"
+                            :title="showingChangeDetails(e) ? 'Hide the difference' : 'Show the difference (your Qui → GitHub)'">
+                      <span x-text="changedFieldsLabel(e)"></span>
+                      <span x-text="showingChangeDetails(e) ? ' ▾' : ' ▸'"></span>
+                    </button>
+                    <ul x-show="showingChangeDetails(e)" class="diff-detail-list">
+                      <template x-for="line in changeDetailLines(e)" :key="line">
+                        <li x-text="line"></li>
+                      </template>
+                    </ul>
+                  </span>
+                  <span x-show="!e.not_in_qui">
+                    <label class="dim" style="font-size:var(--font-xs); display:flex; align-items:center; gap:4px"
+                           :title="e.deleted_in_repo ? 'On the next Commit export, publish the rule again as it is in your Qui' : 'On the next Commit export, publish the rule as it is in your Qui and replace the GitHub change'">
+                      <input type="checkbox" :checked="isOverwriteIncoming(e)" @change="toggleOverwriteIncoming(e)">
+                      Publish mine
+                    </label>
+                  </span>
+                  <button type="button" class="btn btn-sm" @click="takeIncoming([e])"
+                          :disabled="takingIncoming || isOverwriteIncoming(e)" x-text="incomingTakeLabel(e)"></button>
+                </li>
+              </template>
+            </ul>
+          </div>
+        </template>
         <template x-if="diff && diff.empty">
           <div class="empty">
-            <span class="dot dot-ok"></span>No changes — local rules are in sync with Qui.
+            <span class="dot dot-ok"></span>
+            <span x-show="!incomingList().length">No changes. Local rules are in sync with Qui.</span>
+            <span x-show="incomingList().length">Nothing new from your Qui to publish.</span>
           </div>
         </template>
         <template x-if="diff && !diff.empty">
@@ -654,11 +714,6 @@
                       :disabled="!repoStatus.push_configured || repoStatus.status.ahead === 0 || pushingRepo"
                       title="Push all committed changes to the remote git repo">
                 Push to remote
-              </button>
-              <button class="btn" @click="applyToQui()"
-                      :disabled="!repoStatus.push_configured"
-                      title="Apply local file changes (from PRs, edits) back into Qui. Uses the same merge that preserves your trackers.">
-                Apply to Qui
               </button>
               <button class="btn btn-danger" @click="resetLocalToRemote()"
                       :disabled="!repoStatus.status.remote_url || resettingRepo"
@@ -1018,7 +1073,10 @@
                   <tbody>
                     <template x-for="bk in backupList[inst.qui_instance_id]" :key="bk.id">
                       <tr>
-                        <td x-text="bk.timestamp"></td>
+                        <td>
+                          <span x-text="bk.timestamp.replace(/_before-(sync|restore)$/, '')"></span>
+                          <span class="dim" x-show="bk.kind" x-text="bk.kind === 'before-restore' ? 'before restore' : 'before sync'"></span>
+                        </td>
                         <td x-text="bk.rule_count + ' rules'"></td>
                         <td>
                           <select class="input" style="width:100%; font-size:var(--font-xs)"
@@ -1182,7 +1240,10 @@
                 <template x-for="bk in historyModal.entries" :key="bk.id + '-hist'">
                   <tr>
                     <td x-text="bk._instance_name"></td>
-                    <td x-text="bk.timestamp"></td>
+                    <td>
+                          <span x-text="bk.timestamp.replace(/_before-(sync|restore)$/, '')"></span>
+                          <span class="dim" x-show="bk.kind" x-text="bk.kind === 'before-restore' ? 'before restore' : 'before sync'"></span>
+                        </td>
                     <td x-text="bk.rule_count + ' rules'"></td>
                     <td>
                       <select class="input" style="width:100%; font-size:var(--font-xs)"
@@ -1346,6 +1407,21 @@
           <dt>Mode</dt><dd><span x-text="(config && config.mode) || '—'"></span></dd>
           <dt>Repo directory</dt><dd style="font-family:var(--font-mono); font-size:var(--font-xs)"><span x-text="(config && config.repo_dir) || '—'"></span></dd>
         </dl>
+      </div>
+    </div>
+
+    <!-- Support: reached from the Support project link under the logo. -->
+    <div class="panel" id="settings-support">
+      <div class="panel-header">
+        <div class="panel-title support-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>Support qui-sync</div>
+      </div>
+      <div class="panel-body">
+        <p class="support-text">qui-sync is free and open source. If you like it and want to support its development, you can do so once or monthly.</p>
+        <div class="support-links">
+          <a class="btn support-btn" href="https://github.com/sponsors/ProphetSe7en" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>GitHub Sponsors</a>
+          <a class="btn support-btn" href="https://ko-fi.com/prophetse7en" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/></svg>Ko-fi</a>
+        </div>
+        <p class="support-note">Ko-fi works without a GitHub account: card, Apple Pay or Google Pay.</p>
       </div>
     </div>
 
@@ -1519,6 +1595,26 @@
                             <div x-text="rule.name"></div>
                             <div class="dim" style="font-family:var(--font-mono); font-size:var(--font-xs)"
                                  x-text="rule.repo_path"></div>
+                            <!-- Rule status. Up to date stays quiet; the
+                                 others say what happened and, where the user
+                                 has a choice, offer it on the row. -->
+                            <template x-if="rule.status && rule.status !== 'up_to_date'">
+                              <div style="display:flex; gap:6px; align-items:center; margin-top:6px; flex-wrap:wrap">
+                                <span class="badge" :class="ruleStatusClass(rule)" style="font-weight:600"
+                                      :title="ruleStatusTitle(rule)" x-text="ruleStatusLabel(rule)"></span>
+                                <template x-if="rule.status === 'changed_in_qui' || rule.status === 'update_and_changed'">
+                                  <button class="btn btn-sm" @click="keepMyVersion(sub.slug, rule)"
+                                          :title="rule.status === 'update_and_changed'
+                                            ? 'Keep the rule as it is in Qui. The settings the waiting repo update would change stay as they are in Qui.'
+                                            : 'Keep the rule as it is in Qui. Your changes are saved, and later repo updates are applied on top of them.'">Keep my version</button>
+                                </template>
+                                <template x-if="rule.status === 'changed_in_qui' || rule.status === 'update_and_changed'">
+                                  <button class="btn btn-sm" @click="useRepoVersion(sub.slug, rule)"
+                                          :disabled="!!applying[sub.slug]"
+                                          title="Replace your changes in Qui with the repo's version of this rule. Your trackers, enabled state and intervals stay.">Use the repo's version</button>
+                                </template>
+                              </div>
+                            </template>
                             <!-- Customize-related state row. Only renders when relevant
                                  (Customizing on, OR a stored customization exists, OR
                                  the rule was flagged needs-review on last apply). Keeps
@@ -1563,6 +1659,12 @@
                                  being the selected one regardless of timing. -->
                             <select class="input" style="width:100%; font-size:var(--font-xs)"
                                     @change="setRuleLink(sub.slug, rule, $event.target.value)">
+                              <!-- The linked rule is gone, so no real option matches. Without
+                                   this the browser shows "Create new" as chosen and picking it
+                                   fires no change. -->
+                              <template x-if="rule.status === 'missing_in_qui'">
+                                <option value="" disabled selected>Linked rule is gone: pick one</option>
+                              </template>
                               <option value="create_new" :selected="rule.action === 'create_new'">Create new</option>
                               <option value="skip" :selected="rule.action === 'skip'">Skip this rule</option>
                               <template x-for="qr in quiRulesCache[planBySub[sub.slug].qui_instance_id] || []" :key="qr.qui_rule_id">
@@ -1975,7 +2077,16 @@
           <li><b class="diff-update" x-text="applyModal.update"></b> existing rules updated
             <span class="dim">(logic replaced; your trackers, enabled state, and intervals preserved)</span></li>
           <li><b class="dim" x-text="applyModal.skip"></b> rules skipped</li>
+          <li x-show="applyModal.upToDate"><b class="dim" x-text="applyModal.upToDate"></b> rules already up to date, not sent</li>
         </ul>
+        <p x-show="applyModal.changed"
+           style="font-size:var(--font-xs); margin-top:14px; line-height:1.5; color:var(--text-secondary)">
+          <b x-text="applyModal.changed"></b> rule(s) changed in Qui or missing there are left as they are.
+          Use the buttons on those rows to keep your version or use the repo's.
+          <span x-show="applyModal.touchedLeftOut">
+            Priority changes on <b x-text="applyModal.touchedLeftOut"></b> of them are not applied either.
+          </span>
+        </p>
         <!-- Filter-active warning so the user isn't surprised that
              rules in other categories were excluded from this round.
              They can clear the filter and re-Apply to cover them. -->
@@ -2012,9 +2123,9 @@
      x-transition.opacity style="display:none">
   <div class="modal" @click.stop>
     <div class="modal-title" x-text="modal.title"></div>
-    <div class="modal-body" x-text="modal.body"></div>
+    <div class="modal-body" style="white-space:pre-line" x-text="modal.body"></div>
     <div class="modal-actions">
-      <button class="btn" @click="modalCancel()" x-text="modal.cancelLabel"></button>
+      <button class="btn" @click="modalCancel()" x-show="modal.cancelLabel" x-text="modal.cancelLabel"></button>
       <button class="btn btn-primary" @click="modalConfirm()"
               x-text="modal.confirmLabel" x-ref="modalConfirmBtn"></button>
     </div>
@@ -2063,9 +2174,9 @@
             <b>Tip:</b> this captures everything that's different from the repo right now. If something in this list should stay in sync with the repo instead of becoming your own edit, sync first, change only what you want to keep, then click Detect changes again.
           </p>
 
-          <!-- v2 op-list preview. Phase E.3 will humanise these into
+          <!-- v2 op-list preview. These could later be humanised into
                "+ Added condition: TAGS NOT_EQUAL upload" descriptions
-               grouped by kind. For E.2 / smoke-test the raw op JSON is
+               grouped by kind. For now the raw op JSON is
                enough — users can see the path + value + kind and
                recognise their own changes.
 

@@ -3,12 +3,14 @@ package core
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // GitAuthMode enumerates how qui-sync authenticates to a git remote.
@@ -120,6 +122,8 @@ func CloneSubscription(ctx context.Context, remoteURL, branch, destDir string, a
 	if err := os.MkdirAll(filepath.Dir(destDir), 0o755); err != nil {
 		return err
 	}
+	_, statErr := os.Lstat(destDir)
+	created := os.IsNotExist(statErr)
 
 	effectiveURL, env, err := prepareAuth(remoteURL, auth)
 	if err != nil {
@@ -139,9 +143,19 @@ func CloneSubscription(ctx context.Context, remoteURL, branch, destDir string, a
 
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), env...)
+	cmd.WaitDelay = gitWaitDelay
+	ownProcessGroup(cmd)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		// A clone stopped partway leaves a .git that later fetches
+		// cannot use, and the next pull would never clone again. Only a
+		// directory this call created is removed.
+		if created {
+			if rmErr := os.RemoveAll(destDir); rmErr != nil {
+				log.Printf("clean up failed clone %s: %v", destDir, rmErr)
+			}
+		}
 		return fmt.Errorf("git clone: %w — %s", err, sanitizeGitOutput(string(out), auth))
 	}
 	return nil
@@ -224,6 +238,68 @@ func GitCommitExport(ctx context.Context, repoDir, msg string) error {
 	// --allow-empty is not used — if nothing staged, commit returns 1
 	// which we treat as "nothing to commit" (success).
 	_, err := runGit(ctx, repoDir, nil, "commit", "-m", msg)
+	if err != nil && strings.Contains(err.Error(), "nothing to commit") {
+		return nil
+	}
+	return err
+}
+
+// MoveCategoryFolders moves a category's rule folder, and its archive
+// folder, to a new name in the repository and commits the move when the
+// repository is a git repository. Without the commit, the next export
+// finds nothing to change and the move never reaches the remote. The
+// caller holds the repository lock and has checked the new names are
+// free.
+func MoveCategoryFolders(ctx context.Context, repoDir, oldCat, newCat string) error {
+	var moved []string
+	for _, p := range [][2]string{
+		{filepath.Join(repoDir, oldCat), filepath.Join(repoDir, newCat)},
+		{filepath.Join(repoDir, "archive", oldCat), filepath.Join(repoDir, "archive", newCat)},
+	} {
+		if _, err := os.Stat(p[0]); err != nil {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(p[1]), 0o755); err != nil {
+			return err
+		}
+		if err := os.Rename(p[0], p[1]); err != nil {
+			return fmt.Errorf("move %s to %s: %w", oldCat, newCat, err)
+		}
+		moved = append(moved, p[0], p[1])
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err != nil {
+		return nil // not under git: nothing to commit
+	}
+	// The folders are moved either way; a failed commit leaves the move
+	// for the next export commit, which stages everything.
+	if err := commitCategoryMove(ctx, repoDir, oldCat, newCat, moved); err != nil {
+		log.Printf("[git] commit of category move %s -> %s failed, the next export commits it: %v", oldCat, newCat, err)
+	}
+	return nil
+}
+
+func commitCategoryMove(ctx context.Context, repoDir, oldCat, newCat string, moved []string) error {
+	_ = runGitSilent(ctx, repoDir, nil, "config", "user.name", "qui-sync")
+	_ = runGitSilent(ctx, repoDir, nil, "config", "user.email", "qui-sync@local")
+	for _, p := range moved {
+		rel, err := filepath.Rel(repoDir, p)
+		if err != nil {
+			return err
+		}
+		// The old path is gone from disk: stage it only if git tracks it.
+		if _, err := os.Stat(p); err != nil {
+			if out, err := runGit(ctx, repoDir, nil, "ls-files", "--", rel); err != nil || strings.TrimSpace(out) == "" {
+				continue
+			}
+		}
+		if _, err := runGit(ctx, repoDir, nil, "add", "-A", "--", rel); err != nil {
+			return err
+		}
+	}
+	_, err := runGit(ctx, repoDir, nil, "commit", "-m", "qui-sync: move category "+oldCat+" to "+newCat)
 	if err != nil && strings.Contains(err.Error(), "nothing to commit") {
 		return nil
 	}
@@ -425,6 +501,14 @@ func PullRepo(ctx context.Context, repoDir, token string) error {
 	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err != nil {
 		return fmt.Errorf("not a git repo: %s", repoDir)
 	}
+	lock := lockForRepo(repoDir)
+	lock.Lock()
+	defer lock.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, repoNetworkTimeout)
+	defer cancel()
+	if err := abortInterruptedRebase(ctx, repoDir); err != nil {
+		return err
+	}
 	originURL, err := runGit(ctx, repoDir, nil, "config", "--get", "remote.origin.url")
 	if err != nil {
 		return fmt.Errorf("read origin url: %w", err)
@@ -477,6 +561,16 @@ func PullRepo(ctx context.Context, repoDir, token string) error {
 func ResetLocalToRemote(ctx context.Context, repoDir, token string) error {
 	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err != nil {
 		return fmt.Errorf("not a git repo: %s", repoDir)
+	}
+	lock := lockForRepo(repoDir)
+	lock.Lock()
+	defer lock.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, repoNetworkTimeout)
+	defer cancel()
+	// A rebase left behind detaches HEAD, so the branch lookup below
+	// would answer "HEAD". Clear it first; the reset discards the rest.
+	if err := abortInterruptedRebase(ctx, repoDir); err != nil {
+		return err
 	}
 	originURL, err := runGit(ctx, repoDir, nil, "config", "--get", "remote.origin.url")
 	if err != nil {
@@ -534,6 +628,14 @@ func PushRepo(ctx context.Context, repoDir, token string) error {
 	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err != nil {
 		return fmt.Errorf("not a git repo: %s", repoDir)
 	}
+	lock := lockForRepo(repoDir)
+	lock.Lock()
+	defer lock.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, repoNetworkTimeout)
+	defer cancel()
+	if err := abortInterruptedRebase(ctx, repoDir); err != nil {
+		return err
+	}
 
 	// Read the remote URL + inject token for this push only
 	originURL, err := runGit(ctx, repoDir, nil, "config", "--get", "remote.origin.url")
@@ -577,7 +679,17 @@ func PushRepo(ctx context.Context, repoDir, token string) error {
 		// needed. We DON'T pull without --rebase because that would
 		// create merge commits in the auto-managed history.
 		if _, pullErr := runGit(ctx, repoDir, env, "pull", "--rebase", "--", effectiveURL, branch); pullErr != nil {
-			return fmt.Errorf("remote has changes that aren't in your local copy yet, and pulling them in failed — there may be a conflict between your latest export and the remote. Use \"Reset to remote\" in Settings to discard your local commits and start fresh from the remote, then re-run the export and push. (pull error: %v)", pullErr)
+			conflicted := rebaseInProgress(repoDir)
+			// A conflict (or a cancelled request killing git) stops the
+			// rebase halfway, with HEAD detached and conflict markers in
+			// the files. Put the branch back as it was before the pull.
+			if abortErr := abortInterruptedRebase(ctx, repoDir); abortErr != nil {
+				log.Printf("push: %v", abortErr)
+			}
+			if !conflicted {
+				return fmt.Errorf("GitHub has changes your local copy doesn't have, and getting them failed: %v", pullErr)
+			}
+			return fmt.Errorf("GitHub has changes your local copy doesn't have, and they conflict with your latest publish. Your local copy is left as it was. Use \"Reset local to remote\" on the Publish tab to start again from GitHub, then publish again. (pull error: %v)", pullErr)
 		}
 		// Pull succeeded — retry the push.
 		if _, retryErr := runGit(ctx, repoDir, env, "push", "--", effectiveURL, branch); retryErr != nil {
@@ -587,6 +699,63 @@ func PushRepo(ctx context.Context, repoDir, token string) error {
 	}
 
 	return fmt.Errorf("push: %w", err)
+}
+
+// gitWaitDelay is how long a git command's output may stay open after
+// git exits. A timeout kills git's whole process group (ownProcessGroup);
+// this is the backstop if a helper outlives that, so the call returns
+// instead of waiting on it.
+const gitWaitDelay = 5 * time.Second
+
+// repoNetworkTimeout bounds push, pull and reset. They hold the repo
+// lock, so a stalled connection would otherwise block publishing until
+// the browser tab is closed.
+const repoNetworkTimeout = 3 * time.Minute
+
+// rebaseInProgress reports whether git has an unfinished rebase in
+// repoDir. Both directories are git's own markers: rebase-merge for the
+// default backend, rebase-apply for the older one.
+func rebaseInProgress(repoDir string) bool {
+	for _, name := range []string{"rebase-merge", "rebase-apply"} {
+		if fi, err := os.Stat(filepath.Join(repoDir, ".git", name)); err == nil && fi.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// abortInterruptedRebase undoes a rebase that a failed or killed
+// `pull --rebase` left behind, putting the branch back where it was.
+// It runs on a context of its own, so a cancelled request still gets
+// cleaned up. If `rebase --abort` cannot run (damaged rebase state), it
+// drops the rebase state and checks the original branch out again; the
+// caller's next step decides what the files should hold.
+func abortInterruptedRebase(ctx context.Context, repoDir string) error {
+	if !rebaseInProgress(repoDir) {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	abortErr := runGitSilent(cctx, repoDir, nil, "rebase", "--abort")
+	if abortErr == nil && !rebaseInProgress(repoDir) {
+		return nil
+	}
+	branch := ""
+	for _, name := range []string{"rebase-merge", "rebase-apply"} {
+		if b, err := os.ReadFile(filepath.Join(repoDir, ".git", name, "head-name")); err == nil {
+			branch = strings.TrimPrefix(strings.TrimSpace(string(b)), "refs/heads/")
+			break
+		}
+	}
+	if err := runGitSilent(cctx, repoDir, nil, "rebase", "--quit"); err != nil {
+		return fmt.Errorf("an earlier pull stopped halfway and could not be undone (%v, then %v). Use \"Reset local to remote\" on the Publish tab", abortErr, err)
+	}
+	if branch != "" && branch != "detached HEAD" {
+		if err := runGitSilent(cctx, repoDir, nil, "checkout", "-f", branch, "--"); err != nil {
+			return fmt.Errorf("an earlier pull stopped halfway; could not return to branch %s: %v", branch, err)
+		}
+	}
+	return nil
 }
 
 // isNonFastForwardErr reports whether an error from runGit's stderr
@@ -650,6 +819,8 @@ func prepareAuth(remoteURL string, auth GitAuth) (effectiveURL string, env []str
 func runGit(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	cmd.WaitDelay = gitWaitDelay
+	ownProcessGroup(cmd)
 	// GIT_TERMINAL_PROMPT=0 makes git fail fast when credentials are needed
 	// instead of trying to read interactively from a TTY that does not exist
 	// in the container — the cryptic "could not read Username ... No such

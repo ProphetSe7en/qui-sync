@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// ConsumerState lives at <repo_dir>/.qui-sync/consumer.state.json (so it
-// sits next to maintainer.state.json and shares gitignored/backup paths).
+// ConsumerState lives in the state directory (Paths().State) as
+// consumer.state.json, next to maintainer.state.json.
 // Holds everything the Sync tab needs to know across restarts: which
 // repos are subscribed, which local rule maps to which Qui rule, and
 // per-rule user overrides.
@@ -57,10 +57,26 @@ type SubRuleStateData struct {
 	QuiRuleID int `json:"qui_rule_id,omitempty"`
 	// LinkedAction: "create_new", "update_existing", or "skip".
 	LinkedAction string `json:"linked_action,omitempty"`
-	// AppliedSHA tracks the upstream file SHA at last successful apply.
-	// v0.3 will use it for drift detection; v0.2 just records it.
+	// AppliedSHA is the SHA of the upstream file at the last successful
+	// apply. Used for the rule status only when AppliedInputHash is
+	// empty (state written before v0.7.0).
 	AppliedSHA string    `json:"applied_sha,omitempty"`
 	AppliedAt  time.Time `json:"applied_at,omitempty"`
+	// AppliedInputHash covers everything qui-sync applied from its own
+	// side at the last apply: the repo rule with the user's
+	// customization merged in, and the sort-order override. A different
+	// hash now means there is something new to apply.
+	AppliedInputHash string `json:"applied_input_hash,omitempty"`
+	// QuiHash is the hash of the rule as Qui stored it right after
+	// qui-sync last wrote it, without preserved and server fields
+	// (ManagedRuleHash). A live rule with another hash was changed in
+	// Qui since. Empty means unknown: nothing is reported as changed.
+	QuiHash string `json:"qui_hash,omitempty"`
+	// QuiSortOrder is the sortOrder Qui held right after qui-sync last
+	// wrote the rule. sortOrder is left out of QuiHash: Qui renumbers
+	// every rule when the user reorders them, so a new value here is
+	// taken over as SortOrderOverride instead of reported as a change.
+	QuiSortOrder *int `json:"qui_sort_order,omitempty"`
 	// SortOrderOverride: user-picked priority. Nil means "use repo's value".
 	SortOrderOverride *int `json:"sort_order_override,omitempty"`
 	// PreservedFields: which Qui-rule fields never get overwritten on update.
@@ -89,7 +105,7 @@ type SubRuleStateData struct {
 	// deep-link, and pauses overwriting auto-sync of structural fields
 	// for the rule (auto-preserved scalars still merge normally).
 	// Toggling OFF cascades to deleting any stored customization file
-	// for this rule per spec Q9. See dev/docs/personal-overrides-spec.md.
+	// for this rule.
 	Customizing bool `json:"customizing,omitempty"`
 }
 
@@ -119,7 +135,7 @@ func LoadConsumerState(repoDir string) (*ConsumerState, error) {
 	path := consumerStatePath(repoDir)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return &ConsumerState{Version: 1, Subscriptions: map[string]*SubscriptionStateData{}}, nil
+		return &ConsumerState{Version: StateVersion, Subscriptions: map[string]*SubscriptionStateData{}}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read consumer state: %w", err)
@@ -127,6 +143,9 @@ func LoadConsumerState(repoDir string) (*ConsumerState, error) {
 	var s ConsumerState
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("parse consumer state: %w", err)
+	}
+	if err := checkStateVersion(path, s.Version); err != nil {
+		return nil, err
 	}
 	if s.Subscriptions == nil {
 		s.Subscriptions = map[string]*SubscriptionStateData{}
@@ -139,21 +158,18 @@ func LoadConsumerState(repoDir string) (*ConsumerState, error) {
 
 // Save writes state atomically (tmp + rename).
 func (s *ConsumerState) Save(repoDir string) error {
-	s.mu.RLock()
+	path := consumerStatePath(repoDir)
+	defer lockStateFile(path)()
+	// Written by this build, so it is this build's format.
+	s.mu.Lock()
+	prev := s.Version
+	s.Version = StateVersion
 	data, err := json.MarshalIndent(s, "", "  ")
-	s.mu.RUnlock()
+	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	path := consumerStatePath(repoDir)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeStateFile(path, data, prev)
 }
 
 // Subscription returns the data for a given slug, creating an empty entry
@@ -288,11 +304,47 @@ func (s *ConsumerState) SetRuleDecision(slug, repoPath string, instanceID, quiRu
 		r = &SubRuleStateData{PreservedFields: DefaultPreservedFields()}
 		sub.Rules[repoPath] = r
 	}
+	// Skip keeps the link and its hashes. Including the rule again
+	// then returns to the same Qui rule with its baseline intact, so an
+	// edit made in Qui still shows as one instead of being overwritten.
+	if action == "skip" && r.QuiRuleID != 0 && (r.QuiInstanceID == instanceID || r.QuiInstanceID == 0) {
+		r.QuiInstanceID = instanceID
+		r.LinkedAction = action
+		return nil
+	}
+	// The stored hashes describe the rule this entry was linked to.
+	// Linked somewhere else now, they mean nothing: clear them, so the
+	// rule shows as an update for its new Qui rule.
+	if r.QuiInstanceID != instanceID || r.QuiRuleID != quiRuleID {
+		r.AppliedSHA = ""
+		r.AppliedInputHash = ""
+		r.QuiHash = ""
+		r.QuiSortOrder = nil
+	}
 	r.QuiInstanceID = instanceID
 	r.QuiRuleID = quiRuleID
 	r.LinkedAction = action
 	r.SortOrderOverride = sortOverride
 	return nil
+}
+
+// RelinkRule points a rule entry at a new Qui rule id when the rule it
+// was linked to is gone and the same rule exists under newID. Unlike
+// SetRuleDecision it keeps the content hashes: they still describe this
+// rule. The Qui sort-order baseline is dropped (see below). It does nothing (and returns false) unless the entry still links
+// to oldID, so a decision the user made meanwhile is not overwritten.
+func (s *ConsumerState) RelinkRule(slug, repoPath string, oldID, newID int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.ruleLocked(slug, repoPath)
+	if r == nil || r.LinkedAction != "update_existing" || r.QuiRuleID != oldID || newID == 0 {
+		return false
+	}
+	r.QuiRuleID = newID
+	// The restored rule's sortOrder is whatever the backup held, not a
+	// reorder the user made in Qui; don't adopt it as an override.
+	r.QuiSortOrder = nil
+	return true
 }
 
 // SetTargetInstanceID atomically sets the apply-target instance for a
@@ -408,6 +460,64 @@ func (s *ConsumerState) RecordApply(slug, repoPath string, quiRuleID int, applie
 	}
 	r.AppliedSHA = appliedSHA
 	r.AppliedAt = time.Now().UTC()
+}
+
+// RecordApplyInput stores the input hash of a successful apply.
+func (s *ConsumerState) RecordApplyInput(slug, repoPath, inputHash string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.ruleLocked(slug, repoPath); r != nil {
+		r.AppliedInputHash = inputHash
+	}
+}
+
+// SetRuleQuiHash stores the baseline that later "changed in Qui"
+// checks compare against: the rule's ManagedRuleHash and its sortOrder
+// as Qui holds them now. An empty hash clears the baseline. Returns
+// false when the rule has no state entry.
+func (s *ConsumerState) SetRuleQuiHash(slug, repoPath, hash string, sortOrder *int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.ruleLocked(slug, repoPath)
+	if r == nil {
+		return false
+	}
+	r.QuiHash = hash
+	r.QuiSortOrder = nil
+	if hash != "" && sortOrder != nil {
+		v := *sortOrder
+		r.QuiSortOrder = &v
+	}
+	return true
+}
+
+// AdoptQuiSortOrder takes a sortOrder the user set in Qui (by
+// reordering rules there) as the rule's sort-order override. When
+// inputHash is not empty it becomes the applied input hash, so the
+// adopted value does not count as something new to apply.
+func (s *ConsumerState) AdoptQuiSortOrder(slug, repoPath string, sortOrder int, inputHash string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.ruleLocked(slug, repoPath)
+	if r == nil {
+		return
+	}
+	v, q := sortOrder, sortOrder
+	r.SortOrderOverride = &v
+	r.QuiSortOrder = &q
+	if inputHash != "" {
+		r.AppliedInputHash = inputHash
+	}
+}
+
+// ruleLocked returns a rule's state entry, or nil. Unlike
+// subscriptionLocked it never creates anything. Caller holds s.mu.
+func (s *ConsumerState) ruleLocked(slug, repoPath string) *SubRuleStateData {
+	sub := s.Subscriptions[slug]
+	if sub == nil {
+		return nil
+	}
+	return sub.Rules[repoPath]
 }
 
 // RecordPull stamps last-pull metadata after a successful fetch.

@@ -13,8 +13,7 @@ import (
 	"github.com/prophetse7en/qui-sync/internal/core/customize"
 )
 
-// Customize endpoints — Phase 1.2 of the personal-customizations
-// feature. See dev/docs/personal-overrides-spec.md for design.
+// Customize endpoints for the personal-customizations feature.
 //
 // Four endpoints implement the spec's three user flows:
 //   /setup-diff   — setup-time auto-detect (modal at subscription mapping)
@@ -23,7 +22,7 @@ import (
 //   /diff         — fetch stored diff for the conflict UI
 
 // customizeDiffSummary is the JSON shape returned by setup-diff and
-// capture in v0.6+ (Phase E.2 onward). has_changes drives the UI's
+// capture in v0.6+. has_changes drives the UI's
 // "show modal" branch. v2 swaps the raw JSON-Patch diff for a typed
 // op list — the UI can group them by kind (Added / Modified / Removed)
 // instead of rendering 12 positional replace-ops as a wall of JSON.
@@ -92,7 +91,7 @@ func (s *Server) handleSetupDiff(w http.ResponseWriter, r *http.Request) {
 // Pre-fix this only wrapped Save itself, leaving a window where two
 // concurrent captures could both read live state, both compute
 // diffs, and the second's save would clobber the first with whatever
-// live snapshot it happened to read (review B3). The wider scope
+// live snapshot it happened to read. The wider scope
 // ensures one capture finishes start-to-end before the next starts.
 const notesMaxLen = 1024
 
@@ -141,7 +140,17 @@ func (s *Server) handleCaptureCustomization(w http.ResponseWriter, r *http.Reque
 		writeErr(w, 500, err)
 		return
 	}
+	cfg := s.getConfig()
 	if len(ops) == 0 {
+		// The rule in Qui matches the repo. Keeping this version
+		// means following the repo: drop any stored customization
+		// (it would otherwise put the old edit back on the next
+		// apply) and take the live rule as the baseline.
+		if err := customize.DeleteV2(cfg.Paths().State, req.Subscription, ruleSlug); err != nil {
+			writeErr(w, 500, fmt.Errorf("delete customization: %w", err))
+			return
+		}
+		s.keepLiveAsBaseline(req.Subscription, req.RepoPath, live, false)
 		writeJSON(w, 200, customizeDiffSummary{HasChanges: false})
 		return
 	}
@@ -153,10 +162,9 @@ func (s *Server) handleCaptureCustomization(w http.ResponseWriter, r *http.Reque
 	_ = json.Unmarshal(upstream, &upObj)
 	upFp := string(customize.Compute(upObj))
 
-	// SaveV2 takes its own lock internally (B5 fix) so the
+	// SaveV2 takes its own lock internally so the
 	// compute-then-save window is fully serialised on the
 	// (sub, slug) key. Nothing else to do here.
-	cfg := s.getConfig()
 	c := &customize.CustomizationV2{
 		SchemaVersion:       customize.CurrentSchemaVersion,
 		RuleSchemaVersion:   "1", // Qui rule schema today; future drift can stamp other values
@@ -169,12 +177,37 @@ func (s *Server) handleCaptureCustomization(w http.ResponseWriter, r *http.Reque
 		writeErr(w, 500, fmt.Errorf("save customization: %w", err))
 		return
 	}
+	s.keepLiveAsBaseline(req.Subscription, req.RepoPath, live, true)
 	writeJSON(w, 200, customizeDiffSummary{
 		HasChanges:          true,
 		Ops:                 ops,
 		OpCount:             len(ops),
 		UpstreamFingerprint: upFp,
 	})
+}
+
+// keepLiveAsBaseline records the live rule as the user's chosen
+// version after a capture: it becomes the baseline for "changed in
+// Qui", so the rule stops showing as changed, and a stored
+// customization turns the Customize flag on. The next apply writes
+// repo plus customization, which is this same rule. A failed state
+// save only means the rule keeps showing as changed until the next
+// capture or apply.
+func (s *Server) keepLiveAsBaseline(sub, repoPath string, live []byte, customized bool) {
+	cfg := s.getConfig()
+	state := s.getConsumerState()
+	snap := state.SubscriptionSnapshot(sub)
+	if snap == nil || snap.Rules[repoPath] == nil {
+		return
+	}
+	entry := snap.Rules[repoPath]
+	state.SetRuleQuiHash(sub, repoPath, core.ManagedRuleHash(live, core.PreservedFieldsFor(entry)), core.RuleSortOrder(live))
+	if customized {
+		state.SetRuleCustomizing(sub, repoPath, true)
+	}
+	if err := state.Save(cfg.Paths().State); err != nil {
+		log.Printf("capture %s/%s: save state: %v", sub, repoPath, err)
+	}
 }
 
 // handleSetRuleCustomizing flips the per-rule Customize toggle.
@@ -221,7 +254,7 @@ func (s *Server) handleSetRuleCustomizing(w http.ResponseWriter, r *http.Request
 	}
 
 	// Toggle-OFF cascade: delete the stored customization file FIRST
-	// (before flipping the state flag). Per review B1+B3: doing the
+	// (before flipping the state flag). Doing the
 	// cascade first means a delete-failure leaves both the file AND
 	// the state flag in the previous-true state — eventually-consistent
 	// and recoverable (user retries toggle-off). The previous order
@@ -333,10 +366,10 @@ func (s *Server) handleGetCustomizationDiff(w http.ResponseWriter, r *http.Reque
 		}
 		if errors.Is(err, customize.ErrUnsupportedV2Version) {
 			writeJSON(w, 200, map[string]any{
-				"unreadable":           true,
-				"needs_recreate":       true,
-				"unsupported_version":  true,
-				"error_message":        err.Error(),
+				"unreadable":          true,
+				"needs_recreate":      true,
+				"unsupported_version": true,
+				"error_message":       err.Error(),
 			})
 			return
 		}
@@ -373,7 +406,7 @@ func (s *Server) loadUpstreamAndLive(r *http.Request, sub, repoPath string, inst
 	// dir. LoadRepoRuleByPath itself doesn't navigate paths (it walks
 	// listRepoRules + matches by exact RepoPath string), but the
 	// safety check is cheap and keeps the malicious-input branch
-	// loud rather than silent (review B1 from Phase 1.2).
+	// loud rather than silent.
 	cloneDir := core.SubscriptionCloneDir(cfg.Paths().Sources, sub)
 	if _, ok := safeJoinUnderClone(cloneDir, repoPath); !ok {
 		return nil, nil, "", badRequestErr{msg: fmt.Sprintf("repo_path %q escapes the subscription clone directory", repoPath)}

@@ -51,11 +51,39 @@ func CreateBackup(ctx context.Context, cfg *Config, client *QuiClient, instanceI
 	if err != nil {
 		return "", 0, fmt.Errorf("list automations (instance %d): %w", instanceID, err)
 	}
+	dir, err = writeSnapshotLocked(ctx, cfg, instanceID, rules, BackupKindScheduled)
+	if err != nil {
+		return "", 0, err
+	}
+	return dir, len(rules), nil
+}
+
+// writeSnapshotLocked writes rules as one snapshot directory named
+// after the current time and kind. The caller holds the instance's
+// backup lock. Writes go to "<name>.tmp" and are renamed into place
+// only when every file is written.
+func writeSnapshotLocked(ctx context.Context, cfg *Config, instanceID int, rules []Automation, kind string) (dir string, err error) {
 	ts := time.Now().Format(BackupTimestampLayout)
-	finalDir := filepath.Join(InstanceBackupDir(cfg, instanceID), ts)
+	base := InstanceBackupDir(cfg, instanceID)
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return "", fmt.Errorf("mkdir backup dir: %w", err)
+	}
+	// Two snapshots of one instance in the same second get a sequence
+	// number, one higher than any snapshot of that second, so a number
+	// freed by retention is never reused and order stays by time. A
+	// scheduled snapshot keeps the bare timestamp, which the age-based
+	// pruner needs; for it a clash stays an error as before.
+	seq := 1
+	if kind != BackupKindScheduled {
+		seq = nextBackupSeq(base, ts)
+	}
+	finalDir := filepath.Join(base, backupDirName(ts, seq, kind))
+	if _, statErr := os.Lstat(finalDir); !os.IsNotExist(statErr) {
+		return "", fmt.Errorf("backup %s already exists", filepath.Base(finalDir))
+	}
 	tmpDir := finalDir + ".tmp"
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		return "", 0, fmt.Errorf("mkdir backup tmp: %w", err)
+		return "", fmt.Errorf("mkdir backup tmp: %w", err)
 	}
 	// Ensure we never leave a partial .tmp around on any failure path.
 	defer func() {
@@ -66,22 +94,24 @@ func CreateBackup(ctx context.Context, cfg *Config, client *QuiClient, instanceI
 
 	for _, rule := range rules {
 		if ctx.Err() != nil {
-			return "", 0, ctx.Err()
+			return "", ctx.Err()
 		}
 		data, mErr := json.MarshalIndent(json.RawMessage(rule.Raw), "", "  ")
 		if mErr != nil {
 			data = rule.Raw
 		}
-		slug := Slugify(rule.Name)
-		fname := fmt.Sprintf("%s_%d.json", slug, rule.ID)
-		if wErr := os.WriteFile(filepath.Join(tmpDir, fname), data, 0o644); wErr != nil {
-			return "", 0, fmt.Errorf("write %s: %w", fname, wErr)
+		if wErr := os.WriteFile(filepath.Join(tmpDir, snapshotFileName(rule)), data, 0o644); wErr != nil {
+			return "", fmt.Errorf("write %s: %w", snapshotFileName(rule), wErr)
 		}
 	}
 	if err := os.Rename(tmpDir, finalDir); err != nil {
-		return "", 0, fmt.Errorf("finalize backup: %w", err)
+		return "", fmt.Errorf("finalize backup: %w", err)
 	}
-	return finalDir, len(rules), nil
+	return finalDir, nil
+}
+
+func snapshotFileName(rule Automation) string {
+	return fmt.Sprintf("%s_%d.json", Slugify(rule.Name), rule.ID)
 }
 
 // ListInstanceBackups returns the timestamp strings of every backup
@@ -130,9 +160,18 @@ func PruneInstanceBackups(cfg *Config, instanceID int, retentionDays, keepLastN 
 	if retentionDays <= 0 && keepLastN <= 0 {
 		return nil, nil
 	}
-	timestamps, err := ListInstanceBackups(cfg, instanceID)
+	all, err := ListInstanceBackups(cfg, instanceID)
 	if err != nil {
 		return nil, err
+	}
+	// Snapshots qui-sync takes on its own before a write have their own
+	// retention (PruneAutoBackups). Leave them out here, both from the
+	// deletions and from the keepLastN count.
+	var timestamps []string
+	for _, name := range all {
+		if BackupKindOf(name) == BackupKindScheduled {
+			timestamps = append(timestamps, name)
+		}
 	}
 
 	// timestamps is sorted newest-first. Keep the first keepLastN as

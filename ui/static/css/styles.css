@@ -136,6 +136,16 @@ code, pre { font-family: var(--font-mono); font-size: var(--font-xs); }
   margin-right: 32px;
   letter-spacing: -0.5px;
 }
+.topnav .brand { margin-right: 32px; flex-shrink: 0; }
+.topnav .brand .logo { margin-right: 0; line-height: 1.1; }
+/* Version, author and Support link under the logo. Muted on purpose. */
+.brand-sub { font-size: 10px; color: var(--text-dim); margin-top: 2px; white-space: nowrap; line-height: 1.35; }
+.brand-sub-link { color: inherit; text-decoration: none; }
+.brand-sub-link:hover { color: var(--accent-blue); text-decoration: none; }
+.brand-support { display: inline-flex; align-items: center; gap: 3px; color: var(--text-dim); text-decoration: none; }
+.brand-support svg { width: 10px; height: 10px; color: var(--accent-red); opacity: 0.6; }
+.brand-support:hover { color: var(--text-primary); text-decoration: none; }
+.brand-support:hover svg { opacity: 1; }
 .topnav .tabs { display: flex; height: 100%; }
 .topnav .tab {
   padding: 0 20px;
@@ -577,6 +587,11 @@ textarea:focus-visible,
   color: var(--text-secondary);
   line-height: var(--lh-normal);
   margin-bottom: 18px;
+  /* A long list (rules a restore could not write) scrolls instead of
+     pushing the buttons off-screen; long URLs in it wrap. */
+  max-height: 60vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 .modal-actions {
   display: flex;
@@ -777,3 +792,12 @@ textarea:focus-visible,
 
 .plan-table { font-size: var(--font-sm); }
 .plan-table select { background: var(--bg-elevated); }
+
+/* Settings > Support qui-sync. */
+.support-title { display: inline-flex; align-items: center; gap: 6px; }
+.support-title svg { width: 14px; height: 14px; color: var(--accent-red); opacity: 0.7; }
+.support-text { margin: 0 0 12px; color: var(--text-secondary); }
+.support-links { display: flex; gap: 8px; flex-wrap: wrap; }
+.support-btn, .support-btn:hover { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.support-btn svg { width: 14px; height: 14px; color: var(--accent-red); }
+.support-note { margin: 10px 0 0; font-size: var(--font-xs); color: var(--text-dim); }

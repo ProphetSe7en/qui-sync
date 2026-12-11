@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,95 @@ type RuleStateEntry struct {
 	Slug     string `json:"slug"`
 	LastName string `json:"last_name"`
 	Category string `json:"category"`
+	// PublishedHash is the content hash of the rule file as export last
+	// wrote it, or found it already matching Qui. Export compares the
+	// file in the repository against it to tell a change made in Qui
+	// from a change that reached the repository some other way, such as
+	// a merged pull request. Empty for state from before it existed.
+	PublishedHash string `json:"published_hash,omitempty"`
+}
+
+// StateVersion is the newest state file format this build reads. Raise
+// it when a change would be lost or misread by an older build; an older
+// build then refuses the file instead of rewriting it without the
+// fields it does not know.
+const StateVersion = 1
+
+// ErrStateTooNew is returned for a state file written by a newer
+// qui-sync. Going back to an older version is only safe with the state
+// files from before the upgrade.
+var ErrStateTooNew = errors.New("state file is from a newer qui-sync")
+
+func checkStateVersion(path string, v int) error {
+	if v > StateVersion {
+		return fmt.Errorf("%w: %s is format %d, this version reads up to %d. Update qui-sync, or replace it with the copy the upgrade kept next to it (%s.v%d.bak). The file was not changed", ErrStateTooNew, path, v, StateVersion, filepath.Base(path), StateVersion)
+	}
+	return nil
+}
+
+// writeStateFile writes a state file atomically (tmp + rename). When the
+// file on disk is an older format (prevVersion below StateVersion), it
+// is first kept as <file>.v<prevVersion>.bak, so a downgrade has the
+// file its version can read. An existing .bak is never overwritten.
+// stateFileLocks serialise saves of one state file. A save holds it from
+// building the JSON to the rename, so two saves cannot interleave their
+// writes or land in the wrong order (an older snapshot last).
+var (
+	stateFileLocksMu sync.Mutex
+	stateFileLocks   = map[string]*sync.Mutex{}
+)
+
+func lockStateFile(path string) func() {
+	stateFileLocksMu.Lock()
+	m, ok := stateFileLocks[path]
+	if !ok {
+		m = &sync.Mutex{}
+		stateFileLocks[path] = m
+	}
+	stateFileLocksMu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+func writeStateFile(path string, data []byte, prevVersion int) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if prevVersion < StateVersion {
+		bak := fmt.Sprintf("%s.v%d.bak", path, prevVersion)
+		if old, err := os.ReadFile(path); err == nil {
+			if _, err := os.Stat(bak); os.IsNotExist(err) {
+				if err := os.WriteFile(bak, old, 0o644); err != nil {
+					return fmt.Errorf("keep %s before upgrading it: %w", filepath.Base(path), err)
+				}
+			}
+		}
+	}
+	// A temp file of its own, so even a writer outside the lock (an
+	// older build sharing the directory) cannot write into this one.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // LoadMaintainerState reads state from repoDir. Returns an empty state if missing.
@@ -53,7 +143,7 @@ func LoadMaintainerState(repoDir string) (*MaintainerState, error) {
 	path := maintainerStatePath(repoDir)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return &MaintainerState{Version: 1, Instances: map[string]*InstanceStateData{}}, nil
+		return &MaintainerState{Version: StateVersion, Instances: map[string]*InstanceStateData{}}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read state: %w", err)
@@ -61,6 +151,9 @@ func LoadMaintainerState(repoDir string) (*MaintainerState, error) {
 	var s MaintainerState
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("parse state: %w", err)
+	}
+	if err := checkStateVersion(path, s.Version); err != nil {
+		return nil, err
 	}
 	if s.Instances == nil {
 		s.Instances = map[string]*InstanceStateData{}
@@ -73,21 +166,18 @@ func LoadMaintainerState(repoDir string) (*MaintainerState, error) {
 
 // Save writes state atomically (write to tmp, rename).
 func (s *MaintainerState) Save(repoDir string) error {
-	s.mu.RLock()
+	path := maintainerStatePath(repoDir)
+	defer lockStateFile(path)()
+	// Written by this build, so it is this build's format.
+	s.mu.Lock()
+	prev := s.Version
+	s.Version = StateVersion
 	data, err := json.MarshalIndent(s, "", "  ")
-	s.mu.RUnlock()
+	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	path := maintainerStatePath(repoDir)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeStateFile(path, data, prev)
 }
 
 // Instance returns (or creates) the state for a given Qui instance.
@@ -155,11 +245,53 @@ func (s *MaintainerState) Assign(quiInstanceID, quiRuleID int, slug, name, categ
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	inst := s.instanceLocked(quiInstanceID)
-	inst.Rules[strconv.Itoa(quiRuleID)] = &RuleStateEntry{
-		Slug:     slug,
-		LastName: name,
-		Category: category,
+	key := strconv.Itoa(quiRuleID)
+	hash := ""
+	if old := inst.Rules[key]; old != nil && old.Category == category &&
+		RuleFilename(old.LastName) == RuleFilename(name) {
+		// Same file as before, so what was published there still holds.
+		hash = old.PublishedHash
 	}
+	inst.Rules[key] = &RuleStateEntry{
+		Slug:          slug,
+		LastName:      name,
+		Category:      category,
+		PublishedHash: hash,
+	}
+}
+
+// SetPublishedHash records what export published for a rule. A no-op
+// when the rule has no entry. Reports whether anything changed.
+func (s *MaintainerState) SetPublishedHash(quiInstanceID, quiRuleID int, hash string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.instanceOrEmptyLocked(quiInstanceID).Rules[strconv.Itoa(quiRuleID)]
+	if r == nil || r.PublishedHash == hash {
+		return false
+	}
+	r.PublishedHash = hash
+	return true
+}
+
+// ClearPublishedHashes forgets every recorded publish. Used after the
+// local repository is reset to the remote, when the files no longer
+// hold what export wrote and git history is the better reference.
+func (s *MaintainerState) ClearPublishedHashes() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, inst := range s.Instances {
+		if inst == nil {
+			continue
+		}
+		for _, r := range inst.Rules {
+			if r != nil && r.PublishedHash != "" {
+				r.PublishedHash = ""
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // Forget removes a Qui rule ID from state (used when rule was deleted in Qui).

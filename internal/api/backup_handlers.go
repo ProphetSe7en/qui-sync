@@ -2,11 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -67,6 +68,9 @@ type backupSummary struct {
 	InstanceID int    `json:"instance_id"`
 	Timestamp  string `json:"timestamp"`
 	RuleCount  int    `json:"rule_count"`
+	// Kind is "" for a manual or scheduled snapshot, otherwise
+	// "before-sync" or "before-restore".
+	Kind string `json:"kind,omitempty"`
 }
 
 // handleListBackups returns all backups grouped by instance.
@@ -121,12 +125,11 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 				InstanceID: instID,
 				Timestamp:  ts.Name(),
 				RuleCount:  count,
+				Kind:       core.BackupKindOf(ts.Name()),
 			})
 		}
 		// Newest first.
-		sort.Slice(result[instID], func(i, j int) bool {
-			return result[instID][i].Timestamp > result[instID][j].Timestamp
-		})
+		core.SortBackupsNewestFirst(result[instID], func(b backupSummary) string { return b.Timestamp })
 	}
 
 	writeJSON(w, 200, result)
@@ -138,35 +141,22 @@ type restoreReq struct {
 	TargetInstanceID int    `json:"target_instance_id"` // where to restore to
 }
 
-// validBackupName reports whether name can be a backup directory as
-// listed by handleListBackups: one path element, not a dot entry, not
-// an in-progress .tmp directory. The name comes from the request and
-// is joined onto the backup directory, so anything that could walk out
-// of it is refused. Not tied to BackupTimestampLayout, so a snapshot
-// the user copied in under another name stays restorable.
-func validBackupName(name string) bool {
-	if name == "" || name == "." || name == ".." {
-		return false
-	}
-	if strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
-		return false
-	}
-	return !strings.HasSuffix(name, ".tmp")
-}
+// validBackupName is kept as a thin wrapper so the untrusted-input
+// test keeps covering the name check at the API boundary.
+func validBackupName(name string) bool { return core.ValidBackupName(name) }
 
-// handleRestoreBackup reads a backup and creates/updates rules in the
-// target Qui instance. Full restore — all fields including trackers.
+// handleRestoreBackup restores a snapshot into a Qui instance through
+// core.RestoreBackup, which backs up the target first.
 func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	var req restoreReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512)).Decode(&req); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	if req.InstanceID == 0 || req.Timestamp == "" || req.TargetInstanceID == 0 {
+	if req.InstanceID <= 0 || req.Timestamp == "" || req.TargetInstanceID <= 0 {
 		writeErr(w, 400, fmt.Errorf("instance_id, timestamp, and target_instance_id are required"))
 		return
 	}
-
 	if !validBackupName(req.Timestamp) {
 		writeErr(w, 400, fmt.Errorf("invalid backup timestamp %q", req.Timestamp))
 		return
@@ -178,73 +168,23 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-
-	dir := filepath.Join(instanceBackupDir(cfg, req.InstanceID), req.Timestamp)
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		writeErr(w, 404, fmt.Errorf("backup not found: %w", err))
+	res, err := core.RestoreBackup(r.Context(), cfg, client, req.InstanceID, req.Timestamp, req.TargetInstanceID)
+	switch {
+	case errors.Is(err, core.ErrInvalidBackupName):
+		writeErr(w, 400, err)
 		return
-	}
-
-	// Get existing rules in target to match by name.
-	liveRules, err := client.ListAutomations(r.Context(), req.TargetInstanceID)
-	if err != nil {
+	case errors.Is(err, core.ErrBackupNotFound):
+		writeErr(w, 404, err)
+		return
+	case err != nil:
+		// Stopped partway (the request was cancelled): what was written
+		// is otherwise not recorded anywhere.
+		if res != nil {
+			log.Printf("restore %s into instance %d stopped: %v (%d created, %d updated, %d failed; earlier rules saved as backup %s)",
+				req.Timestamp, req.TargetInstanceID, err, res.Created, res.Updated, res.Failed, res.Backup)
+		}
 		writeErr(w, 502, err)
 		return
 	}
-	liveByName := map[string]int{}
-	for _, lr := range liveRules {
-		liveByName[strings.TrimSpace(lr.Name)] = lr.ID
-	}
-
-	created, updated, failed := 0, 0, 0
-	for _, f := range files {
-		if !f.Type().IsRegular() || !strings.HasSuffix(f.Name(), ".json") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, f.Name()))
-		if err != nil {
-			failed++
-			continue
-		}
-
-		// Parse name for matching.
-		var parsed struct {
-			Name string `json:"name"`
-		}
-		_ = json.Unmarshal(data, &parsed)
-
-		// Strip server-assigned fields so Qui accepts the payload.
-		var obj map[string]any
-		if json.Unmarshal(data, &obj) != nil {
-			failed++
-			continue
-		}
-		for _, k := range []string{"id", "instanceId", "createdAt", "updatedAt"} {
-			delete(obj, k)
-		}
-		payload, _ := json.Marshal(obj)
-
-		if existingID, ok := liveByName[strings.TrimSpace(parsed.Name)]; ok {
-			// Update existing rule.
-			if err := client.UpdateAutomation(r.Context(), req.TargetInstanceID, existingID, payload); err != nil {
-				failed++
-			} else {
-				updated++
-			}
-		} else {
-			// Create new rule.
-			if _, err := client.CreateAutomation(r.Context(), req.TargetInstanceID, payload); err != nil {
-				failed++
-			} else {
-				created++
-			}
-		}
-	}
-
-	writeJSON(w, 200, map[string]any{
-		"created": created,
-		"updated": updated,
-		"failed":  failed,
-	})
+	writeJSON(w, 200, res)
 }

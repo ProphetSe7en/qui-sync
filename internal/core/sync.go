@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/prophetse7en/qui-sync/internal/core/customize"
 )
@@ -69,6 +71,9 @@ type SyncPlanRule struct {
 	SortOrderFrom string `json:"sort_order_from"` // "repo" | "override"
 	// FromState is true if this action was remembered from a previous plan.
 	FromState bool `json:"from_state"`
+	// Relinked is true when the linked Qui rule was gone and this plan
+	// linked the rule to the same rule under its new id.
+	Relinked bool `json:"relinked,omitempty"`
 	// AutoSync: true if the rule will be auto-applied on background pulls.
 	// Only meaningful when FromState is true (must Apply manually first).
 	AutoSync bool `json:"auto_sync"`
@@ -83,12 +88,38 @@ type SyncPlanRule struct {
 	// Customizing=false but HasCustomization=true (orphaned file —
 	// extremely rare, would happen if state was hand-edited).
 	HasCustomization bool `json:"has_customization,omitempty"`
+	// Status is set for rules linked from state: one of the
+	// RuleStatus* values. Empty for new and name-matched rules.
+	Status string `json:"status,omitempty"`
+	// Conflict explains a needs_review status.
+	Conflict *CustomizeConflict `json:"conflict,omitempty"`
 }
+
+// Rule statuses, worked out by PlanSync for rules linked from state.
+//
+// "Our side" is the repo rule with the user's customization merged in,
+// plus the sort-order override. "Qui" is the live rule without
+// preserved and server fields.
+const (
+	// Nothing changed on either side since the last apply.
+	RuleStatusUpToDate = "up_to_date"
+	// Our side changed, Qui did not: safe to apply.
+	RuleStatusUpdateAvailable = "update_available"
+	// Qui changed, our side did not. Auto-sync leaves the rule alone.
+	RuleStatusChangedInQui = "changed_in_qui"
+	// Both changed. Auto-sync leaves the rule alone.
+	RuleStatusUpdateAndChanged = "update_and_changed"
+	// The linked rule is gone from Qui.
+	RuleStatusMissingInQui = "missing_in_qui"
+	// The stored customization cannot be read or applied.
+	RuleStatusNeedsReview = "needs_review"
+)
 
 // SyncPlanSuggestion is the rationale the UI shows for the default pick.
 type SyncPlanSuggestion struct {
 	MatchType  string `json:"match_type"` // "state" | "name" | "slug" | "none"
 	QuiRuleID  int    `json:"qui_rule_id,omitempty"`
+	Name       string `json:"name,omitempty"`       // the suggested Qui rule's name
 	Confidence string `json:"confidence,omitempty"` // "high" | "medium" | "low"
 }
 
@@ -157,6 +188,11 @@ type SyncApplyRequest struct {
 	// true and AlreadyDeactivated was false; the manual UI populates
 	// it from the user's per-row "Deactivate now" clicks.
 	DeactivateRemoved []string `json:"deactivate_removed,omitempty"`
+	// OnlyIfUnchangedInQui makes an update skip a rule whose Qui rule
+	// no longer matches the stored baseline. Auto-sync sets it: the
+	// plan it decided from may be a moment old, and a user edit made
+	// since must not be overwritten. Not settable from the API.
+	OnlyIfUnchangedInQui bool `json:"-"`
 }
 
 type SyncApplyDecision struct {
@@ -185,6 +221,27 @@ type SyncApplyResult struct {
 	// resolve via the conflict UI (Re-capture / Drop / Keep-and-skip).
 	// Empty in the common case where every customization applies cleanly.
 	NeedsReview []SyncApplyOutcome `json:"needs_review,omitempty"`
+	// LeftAlone holds rules auto-sync did not update because they were
+	// changed in Qui after the plan was made.
+	LeftAlone []SyncApplyOutcome `json:"left_alone,omitempty"`
+	// Backup names the snapshot of the instance taken before this
+	// apply wrote anything. Empty when the apply had nothing to write.
+	Backup string `json:"backup,omitempty"`
+}
+
+// applyWillWrite reports whether a request can write to Qui: any
+// create or update decision, or a rule to deactivate. A request of
+// only skips changes local state and needs no backup.
+func applyWillWrite(req SyncApplyRequest) bool {
+	if len(req.DeactivateRemoved) > 0 {
+		return true
+	}
+	for _, d := range req.Decisions {
+		if d.Action == "create_new" || d.Action == "update_existing" {
+			return true
+		}
+	}
+	return false
 }
 
 type SyncApplyOutcome struct {
@@ -238,6 +295,19 @@ func SubscriptionCloneDir(sourcesDir, slug string) string {
 	return filepath.Join(sourcesDir, slug)
 }
 
+// subscriptionPullTimeout bounds one clone or fetch of a subscription.
+// A variable so tests can shorten it.
+var subscriptionPullTimeout = 2 * time.Minute
+
+// pullTimeoutErr names the time limit when it is what stopped git, so
+// the log says "timed out" instead of "signal: killed".
+func pullTimeoutErr(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("no answer from the repository within %s: %w", subscriptionPullTimeout, err)
+	}
+	return err
+}
+
 // PullSubscription fetches/clones the subscription and records the new
 // HEAD SHA in state. Idempotent — first call clones, subsequent fetch.
 func PullSubscription(ctx context.Context, cfg *Config, state *ConsumerState, slug string) (string, error) {
@@ -259,10 +329,14 @@ func PullSubscription(ctx context.Context, cfg *Config, state *ConsumerState, sl
 	}
 
 	dir := SubscriptionCloneDir(cfg.Paths().Sources, slug)
+	// A remote that stops answering must not hold the subscription lock
+	// (and the auto-sync worker) forever.
+	gitCtx, cancel := context.WithTimeout(ctx, subscriptionPullTimeout)
+	defer cancel()
 	var newSHA string
 	if _, err := os.Stat(filepath.Join(dir, ".git")); os.IsNotExist(err) {
-		if err := CloneSubscription(ctx, sub.URL, sub.Branch, dir, auth); err != nil {
-			return "", err
+		if err := CloneSubscription(gitCtx, sub.URL, sub.Branch, dir, auth); err != nil {
+			return "", pullTimeoutErr(gitCtx, err)
 		}
 		sha, err := CurrentSHA(ctx, dir)
 		if err != nil {
@@ -270,9 +344,9 @@ func PullSubscription(ctx context.Context, cfg *Config, state *ConsumerState, sl
 		}
 		newSHA = sha
 	} else {
-		sha, err := FetchSubscription(ctx, dir, sub.Branch, auth)
+		sha, err := FetchSubscription(gitCtx, dir, sub.Branch, auth)
 		if err != nil {
-			return "", err
+			return "", pullTimeoutErr(gitCtx, err)
 		}
 		newSHA = sha
 	}
@@ -451,9 +525,13 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 	}
 	liveByID := map[int]Automation{}
 	liveByName := map[string]Automation{}
+	// Every live rule per name: Qui allows the same name twice, and a
+	// restore of two same-name rules brings both back.
+	sameName := map[string][]Automation{}
 	for _, r := range liveRules {
 		liveByID[r.ID] = r
 		liveByName[strings.TrimSpace(r.Name)] = r
+		sameName[strings.TrimSpace(r.Name)] = append(sameName[strings.TrimSpace(r.Name)], r)
 	}
 
 	plan := &SyncPlan{
@@ -462,6 +540,16 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		SourceSHA:        sha,
 	}
 	usedLiveIDs := map[int]bool{}
+	// Live Qui rules some state entry already links to. A rule whose own
+	// link went dead must not be relinked onto one of these.
+	linkedLive := map[int]bool{}
+	for _, e := range sub.Rules {
+		if e != nil && e.LinkedAction == "update_existing" && (e.QuiInstanceID == instanceID || e.QuiInstanceID == 0) {
+			if _, ok := liveByID[e.QuiRuleID]; ok {
+				linkedLive[e.QuiRuleID] = true
+			}
+		}
+	}
 
 	// Pre-compute the set of rule slugs with a stored customization
 	// file. One directory walk (ListV2ForSubscription) up front
@@ -478,6 +566,9 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		}
 	}
 
+	stateDirty := false
+	// Rules whose linked Qui rule is gone, by index in plan.Rules.
+	var needSuggestion []int
 	for _, rr := range repoRules {
 		pr := SyncPlanRule{
 			RepoPath:      rr.RepoPath,
@@ -508,7 +599,7 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 			// declared intent; the file is the actual stored diff).
 			// Backed by customizationSlugs (computed once at the top
 			// of the loop) — O(1) map lookup instead of N disk reads
-			// per Plan refresh (review C4).
+			// per Plan refresh.
 			if customizationSlugs[rr.Slug] {
 				pr.HasCustomization = true
 			}
@@ -518,6 +609,51 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 			}
 			if entry.QuiRuleID > 0 {
 				usedLiveIDs[entry.QuiRuleID] = true
+			}
+			if entry.LinkedAction == "update_existing" {
+				live, ok := liveByID[entry.QuiRuleID]
+				if !ok {
+					// The linked rule is gone. A rule with the same name
+					// and the content qui-sync last saw there is the same
+					// rule under a new id (a restore from backup creates
+					// rules again): follow it. Anything else is the
+					// user's to decide, so it is only suggested.
+					// The suggestion is made after the loop, once every
+					// relink in this plan has claimed its rule.
+					name := strings.TrimSpace(rr.Name)
+					for _, cand := range sameName[name] {
+						if linkedLive[cand.ID] || usedLiveIDs[cand.ID] || entry.QuiHash == "" ||
+							ManagedRuleHash(cand.Raw, PreservedFieldsFor(entry)) != entry.QuiHash {
+							continue
+						}
+						if !state.RelinkRule(slug, rr.RepoPath, entry.QuiRuleID, cand.ID) {
+							break
+						}
+						log.Printf("[sync] %s: Qui rule #%d is gone; linked to #%d, the same rule under a new id", rr.RepoPath, entry.QuiRuleID, cand.ID)
+						stateDirty = true
+						live, ok = cand, true
+						pr.QuiRuleID = cand.ID
+						pr.LinkSuggestion.QuiRuleID = cand.ID
+						pr.Relinked = true
+						usedLiveIDs[cand.ID] = true
+						// entry is this plan's snapshot; match what
+						// RelinkRule stored, so ruleStatus does not adopt
+						// the restored sortOrder as a reorder.
+						entry.QuiRuleID = cand.ID
+						entry.QuiSortOrder = nil
+						break
+					}
+					if !ok {
+						needSuggestion = append(needSuggestion, len(plan.Rules))
+					}
+				}
+				if !ok {
+					pr.Status = RuleStatusMissingInQui
+				} else {
+					if ruleStatus(cfg, state, slug, rr, entry, live.Raw, &pr) {
+						stateDirty = true
+					}
+				}
 			}
 			plan.Rules = append(plan.Rules, pr)
 			continue
@@ -547,6 +683,19 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		pr.AutoSync = true
 		pr.LinkSuggestion = SyncPlanSuggestion{MatchType: "none", Confidence: "high"}
 		plan.Rules = append(plan.Rules, pr)
+	}
+
+	// A rule whose link is gone and was not followed above: offer a
+	// same-name rule that nothing links to and nothing in this plan
+	// claimed. Linking it is the user's call.
+	for _, i := range needSuggestion {
+		for _, cand := range sameName[strings.TrimSpace(plan.Rules[i].Name)] {
+			if linkedLive[cand.ID] || usedLiveIDs[cand.ID] {
+				continue
+			}
+			plan.Rules[i].LinkSuggestion = SyncPlanSuggestion{MatchType: "name", QuiRuleID: cand.ID, Name: cand.Name, Confidence: "medium"}
+			break
+		}
 	}
 
 	// Removed-by-maintainer: state entries the user once applied (or
@@ -602,6 +751,23 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		// deactivate — but we still surface it so the UI can offer to
 		// clear the now-dangling state entry. Distinguish via QuiRuleID
 		// presence + an Already=true marker below.
+		// The linked rule may be gone only because a restore from
+		// backup created it again under a new id: follow it, as for
+		// rules still in the repo, so it can still be switched off.
+		if _, ok := liveByID[entry.QuiRuleID]; !ok && entry.LinkedAction == "update_existing" && entry.QuiHash != "" {
+			for _, cand := range liveRules {
+				if linkedLive[cand.ID] || usedLiveIDs[cand.ID] ||
+					ManagedRuleHash(cand.Raw, PreservedFieldsFor(entry)) != entry.QuiHash {
+					continue
+				}
+				if state.RelinkRule(slug, repoPath, entry.QuiRuleID, cand.ID) {
+					log.Printf("[sync] %s: Qui rule #%d is gone; linked to #%d, the same rule under a new id", repoPath, entry.QuiRuleID, cand.ID)
+					stateDirty = true
+					entry.QuiRuleID = cand.ID
+				}
+				break
+			}
+		}
 		var liveEnabled bool
 		if live, ok := liveByID[entry.QuiRuleID]; ok {
 			liveEnabled = live.Enabled
@@ -669,6 +835,14 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		return plan.Orphans[i].Name < plan.Orphans[j].Name
 	})
 
+	// A plan can set a missing baseline or take over an order set in
+	// Qui. Saving is best effort: if it fails, the next plan works the
+	// same thing out again.
+	if stateDirty {
+		if err := state.Save(cfg.Paths().State); err != nil {
+			log.Printf("[sync] %s: save state after plan: %v", slug, err)
+		}
+	}
 	return plan, nil
 }
 
@@ -709,6 +883,18 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 
 	result := &SyncApplyResult{}
 
+	// Back up the instance before the first write, from the list just
+	// fetched, so the snapshot is exactly what the writes start from.
+	// No backup, no writes: the caller gets an error and Qui is
+	// untouched.
+	if applyWillWrite(req) {
+		name, err := BackupBeforeWrite(ctx, cfg, req.QuiInstanceID, liveList, BackupKindBeforeSync)
+		if err != nil {
+			return nil, fmt.Errorf("backup before sync failed, nothing was changed in Qui: %w", err)
+		}
+		result.Backup = name
+	}
+
 	for _, d := range req.Decisions {
 		rr, ok := repoByPath[d.RepoPath]
 		if !ok {
@@ -721,6 +907,14 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 
 		out := SyncApplyOutcome{RepoPath: d.RepoPath, Name: rr.Name}
 
+		// Auto-sync decided from a plan made before its pull, which can
+		// take minutes. If the user has since turned Auto off, skipped
+		// the rule or linked it elsewhere, that choice wins.
+		if req.OnlyIfUnchangedInQui && staleAutoDecision(state, slug, req, d) {
+			log.Printf("[auto-sync] %s: the rule's settings changed during this run; left for the next one", d.RepoPath)
+			continue
+		}
+
 		switch d.Action {
 		case "skip":
 			// Remember the skip for future plans.
@@ -729,6 +923,19 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 			result.Skipped = append(result.Skipped, out)
 
 		case "create_new":
+			// A plan opened before another apply (or an auto-sync run)
+			// created this rule still says create. Creating it again
+			// would leave the first copy behind unlinked.
+			if sub := state.SubscriptionSnapshot(slug); sub != nil {
+				if e := sub.Rules[d.RepoPath]; e != nil && e.LinkedAction == "update_existing" && e.QuiInstanceID == req.QuiInstanceID {
+					if _, live := liveByID[e.QuiRuleID]; live {
+						out.QuiRuleID = e.QuiRuleID
+						out.Error = fmt.Sprintf("already created in Qui (rule #%d) since this plan was made; plan again to see it", e.QuiRuleID)
+						result.Failed = append(result.Failed, out)
+						continue
+					}
+				}
+			}
 			payload, err := buildCreatePayload(rr, d.SortOrderOverride)
 			if err != nil {
 				out.Error = err.Error()
@@ -744,6 +951,7 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 			out.QuiRuleID = ruleID
 			state.SetRuleDecision(slug, d.RepoPath, req.QuiInstanceID, ruleID, "update_existing", d.SortOrderOverride)
 			state.RecordApply(slug, d.RepoPath, ruleID, sha256String(rr.Raw))
+			state.RecordApplyInput(slug, d.RepoPath, applyInputHash(rr.Raw, d.SortOrderOverride))
 			// Always persist the auto-sync flag — both true AND false
 			// must take effect at Apply time, otherwise unticking Auto
 			// on a previously-auto rule via the Plan UI would silently
@@ -756,6 +964,12 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 			// Removed flow.
 			state.ClearDeactivatedBecauseRemoved(slug, d.RepoPath)
 			result.Created = append(result.Created, out)
+			// Save the new link at once. If qui-sync stops before the
+			// save at the end, the rule exists in Qui and a later plan
+			// would only find it by name (or create it a second time).
+			if err := state.Save(cfg.Paths().State); err != nil {
+				log.Printf("[sync] %s: save state after creating Qui rule #%d: %v", d.RepoPath, ruleID, err)
+			}
 
 		case "update_existing":
 			if d.QuiRuleID == 0 {
@@ -771,23 +985,25 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 				continue
 			}
 			entry := state.SubscriptionSnapshot(slug).Rules[d.RepoPath]
-			preserve := DefaultPreservedFields()
-			if entry != nil && len(entry.PreservedFields) > 0 {
-				preserve = entry.PreservedFields
+			preserve := PreservedFieldsFor(entry)
+			if req.OnlyIfUnchangedInQui && entry != nil && entry.QuiHash != "" &&
+				ManagedRuleHash(liveRaw, preserve) != entry.QuiHash {
+				out.QuiRuleID = d.QuiRuleID
+				result.LeftAlone = append(result.LeftAlone, out)
+				continue
 			}
 
 			// Layer 2 (customize) — if a personal customization exists
 			// for this rule, apply it to the upstream baseline BEFORE
 			// the consumer-field preservation pass that buildUpdatePayload
-			// performs. See dev/docs/personal-overrides-spec.md
-			// "Three-layer merge architecture" for the full ordering:
+			// performs. The full ordering:
 			//   upstream → apply customize-diff → preserve auto-fields → PUT
 			// A conflict (schema bump, patch failed) routes the rule to
 			// NeedsReview instead of pushing a broken merge. An UNREADABLE
 			// stored customization (future format-version, corrupted file)
 			// is ALSO treated as needs-review (kind=version_unsupported)
 			// rather than Failed — the actionable remedy is the same
-			// (Re-capture / Drop), not "retry the sync" (review C7/C8).
+			// (Re-capture / Drop), not "retry the sync".
 			//
 			// The per-(sub, slug) save lock is held around Load+Apply so a
 			// concurrent toggle-OFF (which deletes the file via
@@ -795,58 +1011,19 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 			// our Apply, producing an apply against a customization
 			// the user just deleted. Holding the lock for the read+
 			// compute window is the same pattern handleCaptureCustomization
-			// uses for compute+save (review B2).
+			// uses for compute+save.
 			out.QuiRuleID = d.QuiRuleID
-			upstreamForLayer3 := rr.Raw
-			cmu := customize.SaveLockFor(slug, rr.Slug)
-			cmu.Lock()
-			cust, err := customize.LoadV2(cfg.Paths().State, slug, rr.Slug)
+			upstreamForLayer3, conflict, err := effectiveUpstream(cfg, slug, rr)
 			if err != nil {
-				cmu.Unlock()
-				// A file this build cannot read (a v0.5-format holdover,
-				// a newer schema after a downgrade, or a corrupted file)
-				// routes the rule to NeedsReview. Applying plain upstream
-				// instead would overwrite the user's customized rule in
-				// Qui with no warning. The remedy is the same for every
-				// case: Re-capture or Drop in the conflict modal.
-				reason := err.Error()
-				if errors.Is(err, customize.ErrUnsupportedV2Version) {
-					reason = "This rule has a customization saved in a format this version of qui-sync cannot read. It was left unchanged in Qui. Open Customize and capture it again, or drop it to follow the repo."
-				}
-				out.Conflict = &CustomizeConflict{
-					Kind:   "version_unsupported",
-					Reason: reason,
-				}
+				out.Error = err.Error()
+				result.Failed = append(result.Failed, out)
+				continue
+			}
+			if conflict != nil {
+				out.Conflict = conflict
 				result.NeedsReview = append(result.NeedsReview, out)
 				continue
 			}
-			if cust != nil {
-				applied, conflicts, err := customize.ApplyBridge(rr.Raw, cust)
-				if err != nil {
-					cmu.Unlock()
-					out.Error = "apply customization: " + err.Error()
-					result.Failed = append(result.Failed, out)
-					continue
-				}
-				// First medium-or-high severity conflict blocks sync
-				// for this rule — UI gets routed to the conflict modal.
-				// Low/info conflicts (e.g. anchor_gone with end-fallback,
-				// target_gone on a Remove that's already absent,
-				// ambiguous_target) are not blocking — the apply still
-				// produced a usable effective tree.
-				if c := firstBlockingConflict(conflicts); c != nil {
-					cmu.Unlock()
-					out.Conflict = &CustomizeConflict{
-						Reason:   c.Message,
-						Kind:     string(c.Reason),
-						PatchErr: "", // v2 conflicts don't have a separate underlying-lib message
-					}
-					result.NeedsReview = append(result.NeedsReview, out)
-					continue
-				}
-				upstreamForLayer3 = applied
-			}
-			cmu.Unlock()
 
 			// Pass the customize-merged upstream to Layer 3 so the
 			// preserve-fields pass uses our effective baseline, not the
@@ -870,6 +1047,12 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 			out.QuiRuleID = d.QuiRuleID
 			state.SetRuleDecision(slug, d.RepoPath, req.QuiInstanceID, d.QuiRuleID, "update_existing", d.SortOrderOverride)
 			state.RecordApply(slug, d.RepoPath, d.QuiRuleID, sha256String(rr.Raw))
+			state.RecordApplyInput(slug, d.RepoPath, applyInputHash(upstreamForLayer3, d.SortOrderOverride))
+			// The Qui baseline still describes the rule before this
+			// write; recordQuiHashes sets the new one at the end. Until
+			// then there is none, so a state saved partway (after a
+			// create below) cannot show this rule as changed in Qui.
+			state.SetRuleQuiHash(slug, d.RepoPath, "", nil)
 			// Always persist (see create_new branch comment).
 			state.SetRuleAutoSync(slug, d.RepoPath, d.AutoSync)
 			// Clear the "deactivated by qui-sync" marker — see create_new
@@ -909,6 +1092,9 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 					Error:    "list automations: " + listErr.Error(),
 				})
 			}
+			// The rules updated above still need their new baseline,
+			// or they would look changed in Qui on the next plan.
+			recordQuiHashes(ctx, client, state, slug, req.QuiInstanceID, result)
 			if err := state.Save(cfg.Paths().State); err != nil {
 				return result, fmt.Errorf("save state: %w", err)
 			}
@@ -976,10 +1162,286 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 		}
 	}
 
+	recordQuiHashes(ctx, client, state, slug, req.QuiInstanceID, result)
+
 	if err := state.Save(cfg.Paths().State); err != nil {
 		return result, fmt.Errorf("save state: %w", err)
 	}
 	return result, nil
+}
+
+// staleAutoDecision reports whether the rule's current state no longer
+// allows the write auto-sync planned: Auto off, skipped, or linked to
+// another Qui rule. A rule with no state yet (a new rule auto-sync
+// creates) is allowed only to be created.
+func staleAutoDecision(state *ConsumerState, slug string, req SyncApplyRequest, d SyncApplyDecision) bool {
+	sub := state.SubscriptionSnapshot(slug)
+	if sub == nil {
+		return true
+	}
+	e := sub.Rules[d.RepoPath]
+	// An entry for another instance says nothing about this one (the
+	// subscription's target was changed): as if there were no state.
+	if e == nil || e.LinkedAction == "" || (e.QuiInstanceID != 0 && e.QuiInstanceID != req.QuiInstanceID) {
+		return d.Action != "create_new"
+	}
+	if e.LinkedAction == "skip" || !e.AutoSync {
+		return true
+	}
+	if d.Action == "update_existing" && (e.LinkedAction != "update_existing" || e.QuiRuleID != d.QuiRuleID) {
+		return true
+	}
+	// A create for a rule that is linked by now (another apply made it).
+	return d.Action == "create_new" && e.LinkedAction == "update_existing"
+}
+
+// recordQuiHashes stores, for every rule this apply created or
+// updated, the hash of the rule as Qui now holds it. That is the
+// baseline for "changed in Qui". It is read back from Qui rather than
+// computed from the payload, because Qui may store a rule in a
+// slightly different form than it was sent. When the list fails the
+// baselines are cleared; the next auto-sync run sets them again from a
+// rule nobody has touched yet.
+func recordQuiHashes(ctx context.Context, client *QuiClient, state *ConsumerState, slug string, instanceID int, result *SyncApplyResult) {
+	written := append(append([]SyncApplyOutcome{}, result.Created...), result.Updated...)
+	if len(written) == 0 {
+		return
+	}
+	liveByID := map[int]json.RawMessage{}
+	if list, err := client.ListAutomations(ctx, instanceID); err == nil {
+		for _, a := range list {
+			liveByID[a.ID] = a.Raw
+		}
+	}
+	sub := state.SubscriptionSnapshot(slug)
+	for _, o := range written {
+		hash := ""
+		var sortOrder *int
+		if raw, ok := liveByID[o.QuiRuleID]; ok && sub != nil {
+			hash = ManagedRuleHash(raw, PreservedFieldsFor(sub.Rules[o.RepoPath]))
+			sortOrder = RuleSortOrder(raw)
+		}
+		state.SetRuleQuiHash(slug, o.RepoPath, hash, sortOrder)
+	}
+}
+
+// PreservedFieldsFor returns the preserved-field list of a rule entry, or
+// the default list.
+func PreservedFieldsFor(entry *SubRuleStateData) []string {
+	if entry != nil && len(entry.PreservedFields) > 0 {
+		return entry.PreservedFields
+	}
+	return DefaultPreservedFields()
+}
+
+// ManagedRuleHash hashes the part of a Qui rule that qui-sync manages:
+// the rule without server fields, without sortOrder, and without the
+// preserved fields the user owns (trackers, enabled and the rest). Changing a preserved
+// field in Qui is normal use and does not count as a change. Returns
+// "" when raw is not a JSON object.
+func ManagedRuleHash(raw []byte, preserve []string) string {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return ""
+	}
+	for _, k := range payloadStripFields {
+		delete(obj, k)
+	}
+	for _, k := range preserve {
+		delete(obj, k)
+	}
+	// Qui renumbers sortOrder on every rule when the user reorders
+	// them; that is tracked on its own (QuiSortOrder).
+	delete(obj, "sortOrder")
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return ""
+	}
+	return sha256String(out)
+}
+
+// RuleSortOrder reads sortOrder from a rule, or nil when it has none.
+func RuleSortOrder(raw []byte) *int {
+	var obj struct {
+		SortOrder *float64 `json:"sortOrder"`
+	}
+	if json.Unmarshal(raw, &obj) != nil || obj.SortOrder == nil {
+		return nil
+	}
+	v := int(*obj.SortOrder)
+	return &v
+}
+
+// sameSortOrder reports whether two optional sort orders are equal.
+func sameSortOrder(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// applyInputHash hashes what qui-sync applies from its own side: the
+// effective repo rule (customization merged in) and the sort-order
+// override. Qui never sees this hash; it only tells whether the input
+// changed since the last apply.
+func applyInputHash(effective []byte, sortOverride *int) string {
+	var obj map[string]any
+	if err := json.Unmarshal(effective, &obj); err != nil || obj == nil {
+		return sha256String(effective)
+	}
+	for _, k := range payloadStripFields {
+		delete(obj, k)
+	}
+	if sortOverride != nil {
+		obj["sortOrder"] = *sortOverride
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return sha256String(effective)
+	}
+	return sha256String(out)
+}
+
+// ruleStatus fills in pr.Status for a rule linked from state whose Qui
+// rule exists. It also updates state where the plan learns something:
+// a missing baseline, or an order the user set in Qui. It returns true
+// when it changed state, so the caller saves it.
+func ruleStatus(cfg *Config, state *ConsumerState, slug string, rr repoRule, entry *SubRuleStateData, liveRaw json.RawMessage, pr *SyncPlanRule) bool {
+	effective, conflict, err := effectiveUpstream(cfg, slug, rr)
+	if err != nil {
+		conflict = &CustomizeConflict{Kind: "apply_failed", Reason: err.Error()}
+	}
+	if conflict != nil {
+		pr.Status = RuleStatusNeedsReview
+		pr.Conflict = conflict
+		return false
+	}
+	dirty := false
+	preserve := PreservedFieldsFor(entry)
+
+	var ours bool
+	if entry.AppliedInputHash != "" {
+		ours = applyInputHash(effective, entry.SortOrderOverride) != entry.AppliedInputHash
+	} else {
+		// State from before v0.7.0: only the repo file's SHA is known.
+		ours = sha256String(rr.Raw) != entry.AppliedSHA
+	}
+
+	// The user reordered rules in Qui since qui-sync last wrote this
+	// one. Keep their order: it becomes the sort-order override, the
+	// same as a priority set in qui-sync.
+	override := entry.SortOrderOverride
+	liveSort := RuleSortOrder(liveRaw)
+	if entry.QuiSortOrder != nil && liveSort != nil && *liveSort != *entry.QuiSortOrder {
+		v := *liveSort
+		override = &v
+		pr.SortOrder = v
+		pr.SortOrderFrom = "override"
+		newInput := ""
+		if !ours && entry.AppliedInputHash != "" {
+			newInput = applyInputHash(effective, override)
+		}
+		state.AdoptQuiSortOrder(slug, rr.RepoPath, v, newInput)
+		dirty = true
+	}
+
+	quiHash := ManagedRuleHash(liveRaw, preserve)
+	var theirs bool
+	if entry.QuiHash != "" {
+		theirs = quiHash != entry.QuiHash
+	} else if !ours {
+		// No baseline yet: state from before v0.7.0, or reading the
+		// rule back after a write failed. With Auto on, older
+		// versions rewrote the rule on every run, so Qui holds what
+		// qui-sync wrote. Otherwise the rule counts as unchanged only
+		// when it matches what an apply would write now.
+		same := entry.AutoSync
+		if !same {
+			eff := rr
+			eff.Raw = effective
+			if want, err := buildUpdatePayload(eff, liveRaw, preserve, override); err == nil {
+				same = ManagedRuleHash(want, preserve) == quiHash
+			}
+		}
+		if same && quiHash != "" {
+			state.SetRuleQuiHash(slug, rr.RepoPath, quiHash, liveSort)
+			dirty = true
+		} else {
+			theirs = true
+		}
+	}
+	// No baseline and something new on our side: there is no way to
+	// tell whether the user also changed the rule. It shows as an
+	// update, as it did before v0.7.0.
+
+	// Both sides look changed, but Qui may already hold exactly what an
+	// apply would write: qui-sync wrote it and stopped before saving
+	// state (or the user made the same change). Then it is up to date;
+	// record that, so the rule is not stuck as changed in Qui.
+	if ours && theirs {
+		eff := rr
+		eff.Raw = effective
+		if want, err := buildUpdatePayload(eff, liveRaw, preserve, override); err == nil && ManagedRuleHash(want, preserve) == quiHash && quiHash != "" && sameSortOrder(RuleSortOrder(want), liveSort) {
+			state.RecordApply(slug, rr.RepoPath, entry.QuiRuleID, sha256String(rr.Raw))
+			state.RecordApplyInput(slug, rr.RepoPath, applyInputHash(effective, override))
+			state.SetRuleQuiHash(slug, rr.RepoPath, quiHash, liveSort)
+			ours, theirs, dirty = false, false, true
+		}
+	}
+
+	switch {
+	case ours && theirs:
+		pr.Status = RuleStatusUpdateAndChanged
+	case theirs:
+		pr.Status = RuleStatusChangedInQui
+	case ours:
+		pr.Status = RuleStatusUpdateAvailable
+	default:
+		pr.Status = RuleStatusUpToDate
+	}
+	return dirty
+}
+
+// effectiveUpstream returns the repo rule with the user's stored
+// customization applied (Layer 2), or rr.Raw unchanged when there is
+// none. A customization that cannot be read or applied cleanly comes
+// back as a conflict: the rule must not be written, and the user
+// resolves it (Re-capture or Drop). err is for a customization that
+// failed to apply for another reason.
+//
+// The per-(sub, slug) save lock is held around load and apply so a
+// concurrent toggle-OFF (which deletes the file) cannot land between
+// the two.
+func effectiveUpstream(cfg *Config, slug string, rr repoRule) (json.RawMessage, *CustomizeConflict, error) {
+	cmu := customize.SaveLockFor(slug, rr.Slug)
+	cmu.Lock()
+	defer cmu.Unlock()
+	cust, err := customize.LoadV2(cfg.Paths().State, slug, rr.Slug)
+	if err != nil {
+		// A file this build cannot read (a v0.5-format holdover, a
+		// newer schema after a downgrade, or a corrupted file) routes
+		// the rule to NeedsReview. Applying plain upstream instead
+		// would overwrite the user's customized rule in Qui with no
+		// warning.
+		reason := err.Error()
+		if errors.Is(err, customize.ErrUnsupportedV2Version) {
+			reason = "This rule has a customization saved in a format this version of qui-sync cannot read. It was left unchanged in Qui. Open Customize and capture it again, or drop it to follow the repo."
+		}
+		return nil, &CustomizeConflict{Kind: "version_unsupported", Reason: reason}, nil
+	}
+	if cust == nil {
+		return rr.Raw, nil, nil
+	}
+	applied, conflicts, err := customize.ApplyBridge(rr.Raw, cust)
+	if err != nil {
+		return nil, nil, fmt.Errorf("apply customization: %w", err)
+	}
+	// The first medium-or-high severity conflict blocks the rule. Low
+	// and info conflicts still produce a usable effective rule.
+	if c := firstBlockingConflict(conflicts); c != nil {
+		return nil, &CustomizeConflict{Reason: c.Message, Kind: string(c.Reason)}, nil
+	}
+	return applied, nil, nil
 }
 
 // ---- payload builders ----
@@ -987,14 +1449,15 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 // buildCreatePayload starts from the repo JSON, strips server-assigned
 // identity/timestamp fields, applies defaults for user-owned fields
 // (enabled: false per design), and applies the user's sort-order override.
-// Trackers and intervals are left absent — Qui fills in its own defaults.
+// The repo's placeholder trackers are sent as they are; the rule starts
+// disabled, so it does nothing until the user sets real trackers.
 func buildCreatePayload(rr repoRule, sortOverride *int) (json.RawMessage, error) {
 	var obj map[string]any
 	if err := json.Unmarshal(rr.Raw, &obj); err != nil {
 		return nil, fmt.Errorf("parse repo rule: %w", err)
 	}
 	// Strip fields the server assigns.
-	for _, k := range []string{"id", "instanceId", "_slug", "_description", "createdAt", "updatedAt"} {
+	for _, k := range payloadStripFields {
 		delete(obj, k)
 	}
 	// Start all created rules disabled so the user reviews in Qui first.
@@ -1005,40 +1468,66 @@ func buildCreatePayload(rr repoRule, sortOverride *int) (json.RawMessage, error)
 	return json.Marshal(obj)
 }
 
-// buildUpdatePayload is the 3-layer merge:
-//  1. repo_rule (logic: name, conditions, sortOrder-default)
-//  2. Preserve listed fields from live_rule (user's trackers, enabled, etc.)
-//  3. sort_order_override from state/request wins over repo+live
+// repoOwnedFields are the rule fields the maintainer's export always
+// writes when they have a value. When one is missing from the repo
+// rule, the maintainer's rule has no value for it, so the update drops
+// it instead of keeping the live value.
+var repoOwnedFields = []string{"name", "conditions", "sortOrder"}
+
+// payloadStripFields are server-assigned or qui-sync-only fields that
+// never go into a PUT body.
+var payloadStripFields = []string{"id", "instanceId", "_slug", "_description", "createdAt", "updatedAt"}
+
+// buildUpdatePayload builds the PUT body for an existing rule.
+//
+//  1. Start from the live rule, so a field the user's Qui has and the
+//     repo file lacks survives the update. A newer Qui on the
+//     subscriber's side may know fields the maintainer's export never
+//     wrote; a PUT without them would reset them to Qui's default.
+//  2. Overlay every field of the repo rule (the customize-merged one
+//     when a customization exists), except the preserved fields.
+//  3. Preserved fields (trackers, enabled, interval ...) keep the live
+//     value, or stay absent when live has none.
+//  4. A repo-owned field the repo rule lacks is removed.
+//  5. Server fields are stripped, and a sort-order override wins.
+//
+// The overlay is per top-level field. A field inside conditions that
+// only the live rule has is replaced along with the rest of
+// conditions: the maintainer may have removed it on purpose, and the
+// two cases cannot be told apart.
 func buildUpdatePayload(rr repoRule, liveRaw json.RawMessage, preserveFields []string, sortOverride *int) (json.RawMessage, error) {
-	var merged map[string]any
-	if err := json.Unmarshal(rr.Raw, &merged); err != nil {
+	var repo map[string]any
+	if err := json.Unmarshal(rr.Raw, &repo); err != nil {
 		return nil, fmt.Errorf("parse repo rule: %w", err)
 	}
-	var live map[string]any
-	if err := json.Unmarshal(liveRaw, &live); err != nil {
+	var merged map[string]any
+	if err := json.Unmarshal(liveRaw, &merged); err != nil {
 		return nil, fmt.Errorf("parse live rule: %w", err)
 	}
+	if merged == nil {
+		return nil, fmt.Errorf("parse live rule: not an object")
+	}
 
-	// Preserve user-owned fields from live.
+	preserved := make(map[string]bool, len(preserveFields))
 	for _, f := range preserveFields {
-		if v, ok := live[f]; ok {
-			merged[f] = v
-		} else {
-			// Live doesn't have it — drop from payload so Qui keeps its default.
+		preserved[f] = true
+	}
+	for k, v := range repo {
+		if !preserved[k] {
+			merged[k] = v
+		}
+	}
+	for _, f := range repoOwnedFields {
+		if _, ok := repo[f]; !ok && !preserved[f] {
 			delete(merged, f)
 		}
 	}
-
-	// Strip server-assigned / client-only fields regardless.
-	for _, k := range []string{"id", "instanceId", "_slug", "_description", "createdAt", "updatedAt"} {
+	for _, k := range payloadStripFields {
 		delete(merged, k)
 	}
-
-	// Final sort-order override wins.
 	if sortOverride != nil {
 		merged["sortOrder"] = *sortOverride
 	}
-
 	return json.Marshal(merged)
 }
 

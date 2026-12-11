@@ -34,7 +34,7 @@ FROM alpine:3.24
 # tzdata (timestamps in changelog), su-exec (drop privileges in entrypoint).
 # apk upgrade pulls Alpine security fixes published since the base tag.
 RUN apk upgrade --no-cache && \
-    apk add --no-cache ca-certificates git tzdata su-exec && \
+    apk add --no-cache ca-certificates git tzdata su-exec tini && \
     addgroup -g 100 users 2>/dev/null || true && \
     adduser -u 99 -G users -D -H -s /sbin/nologin nobody 2>/dev/null || true
 
@@ -59,5 +59,7 @@ ENV PUID=99 \
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD wget -qO- http://localhost:6070/api/health || exit 1
 
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+# tini runs as PID 1 and reaps processes git leaves behind (a helper
+# killed on a timeout, a background gc); the server would not.
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["--addr", ":6070", "--config", "/config/config.yml"]

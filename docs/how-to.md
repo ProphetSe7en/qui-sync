@@ -7,8 +7,8 @@ Detailed walkthrough of every feature. For a quick overview, see [README.md](../
 ## Table of Contents
 
 1. [First-Time Setup](#first-time-setup)
-2. [Export: Sharing Your Automations](#export)
-3. [Sync: Importing Someone Else's Automations](#sync)
+2. [Publish: Sharing Your Automations](#publish)
+3. [Subscribe: Importing Someone Else's Automations](#subscribe)
 4. [Backup & Restore](#backup--restore)
 5. [Common Scenarios](#common-scenarios)
 
@@ -46,7 +46,7 @@ You'll see a yellow "Setup needed" banner in Settings. That's expected, because 
 
 ### 4. Add your Qui instances
 
-Still in Settings, under **Export instances**:
+On the Publish tab, under **Published instances**:
 1. Click **+ Add instance**.
 2. Select a Qui instance from the dropdown (they're fetched live from Qui).
 3. Give it a **folder name** (e.g. `movies`, `tv`, `misc`). This becomes the subfolder in your share-repo.
@@ -61,9 +61,9 @@ If you want to push your exported rules to GitHub:
 
 ---
 
-## Export
+## Publish
 
-Export pulls automations from your Qui instances and saves them as versioned JSON files. Other users can subscribe to your repo to import them.
+Publish reads the automations in your Qui instances and saves them as versioned JSON files in a share repository. Other users can subscribe to your repo to import them.
 
 ### Understanding what gets exported
 
@@ -87,7 +87,7 @@ When you export a rule, qui-sync transforms it for sharing:
 
 ### Step-by-step: your first export
 
-1. Go to the **Export** tab.
+1. Go to the **Publish** tab.
 2. You'll see your Qui instances listed. Click on one to expand it.
 3. **Review the rules:**
    - Each rule has a checkbox. **Uncheck** any rules you don't want to share (private, experimental, etc.).
@@ -141,7 +141,10 @@ If someone submitted a PR to your repo and you merged it:
 1. The Share-repo panel shows **"1 behind remote"**.
 2. Click **Pull from remote** to fetch the changes.
 3. The files in `/data/repo/` are now updated.
-4. To apply these changes to your Qui: click **Apply to Qui** → switch to Sync tab → Plan → Apply.
+4. Click **Preview**. Rules the pull changed are listed under **Changes on GitHub not in your Qui**.
+5. For a changed or new rule, click **Take into my Qui** to write it into your Qui. Your trackers, on/off, dry run and notify settings stay as they are, and your Qui is backed up first.
+6. For a rule deleted on GitHub, click **Stop sharing it**: qui-sync stops publishing it, and the rule stays in your Qui.
+7. To keep your own version instead, tick **Publish mine** and click **Commit export**.
 
 ### First-time setup against an existing remote
 
@@ -149,7 +152,7 @@ If you are pointing qui-sync at a repo that already has rule files on GitHub (yo
 
 Click **Reset local to remote** on the Share-repo panel. This fetches the remote branch and replaces `/data/repo` with an exact copy, discarding the empty local init. After the reset:
 
-1. Re-run Export: your Qui rules are written on top of the remote content.
+1. Click **Preview**, then **Commit export**: your Qui rules are written on top of the remote content. Rules that differ on GitHub are listed under **Changes on GitHub not in your Qui** for you to decide.
 2. Review changes: you now see only real differences between your Qui and the remote.
 3. Push: sends just your changes, no history conflict.
 
@@ -161,13 +164,13 @@ Click **Exclude instance** on the instance row. All rules from that instance are
 
 ---
 
-## Sync
+## Subscribe
 
-Sync lets you import automations from someone else's shared repo into your own Qui instance.
+Subscribe lets you import automations from someone else's shared repo into your own Qui instance.
 
 ### Key concept: the 3-layer merge
 
-When you update an existing rule via Sync, qui-sync does NOT blindly overwrite it. Instead:
+When you update an existing rule from a subscription, qui-sync does NOT blindly overwrite it. Instead:
 
 1. **Layer 1 (Repo rule):** The shared automation's logic (conditions, tags, limits, name)
 2. **Layer 2 (Your live Qui rule):** Your personal settings are preserved:
@@ -183,7 +186,7 @@ When you update an existing rule via Sync, qui-sync does NOT blindly overwrite i
 
 ### Step-by-step: subscribing to a repo
 
-1. Go to the **Sync** tab.
+1. Go to the **Subscribe** tab.
 2. Click **+ Add subscription**.
 3. Fill in:
    - **Name:** A short label (e.g. `friends-movies`, `community-tv-rules`)
@@ -225,18 +228,10 @@ After your first manual Apply, you can enable auto-sync per rule:
 3. In Settings, set a **Pull interval** (e.g. every 6 hours).
 4. The background worker will automatically:
    - Pull from the repo
-   - Apply changes to rules marked Auto
-   - Skip new rules (they always need manual review)
+   - Apply changes to rules marked Auto, after backing up your Qui
+   - Leave alone any rule you changed in Qui: it is shown as changed in Qui in the plan, and you choose whether to keep your version or take the repo's
+   - Create new rules from the repo in Qui, switched off, for you to review and enable
    - Log results to container stdout
-
-### Testing with a local repo
-
-Instead of a GitHub URL, you can use a local path for testing:
-
-- **URL:** `/data/repo` (points to your own export folder)
-- **Auth:** Public (no auth needed for local paths)
-
-This lets you test the full Sync flow (Pull → Plan → Apply) without pushing to GitHub first.
 
 ---
 
@@ -261,7 +256,7 @@ When both retention rules are set, they combine: a snapshot is pruned only when 
 
 ### Restore
 
-Pick any backup from the Backup tab and restore it into the same or a different Qui instance. Existing rules with matching names are updated; new rules are created. All fields restore verbatim.
+Pick any backup from the Backup tab and restore it into the same or a different Qui instance. qui-sync backs up the target instance first. A rule that still exists there is replaced: matched by id and name when you restore into the instance the backup came from, otherwise by a name only one rule has. The rest are created. Where two rules share a name and cannot be told apart, the restore reports them and leaves them alone. All fields restore verbatim.
 
 ---
 
@@ -270,20 +265,20 @@ Pick any backup from the Backup tab and restore it into the same or a different 
 ### "I changed a regex in 20 rules and want to share the fix"
 
 1. Edit the JSON files directly in `/data/repo/<folder>/` (use VSCode, find-and-replace).
-2. Go to Export tab → Share-repo → Review changes → Push to remote.
+2. Go to the Publish tab → Share-repo → Review changes → Push to remote.
 3. Others who subscribe will see the changes on their next Pull → Plan → Apply.
 
 ### "Someone sent me a PR fixing a bug in my shared rules"
 
 1. Review and merge the PR on GitHub.
-2. Export tab → Share-repo shows "1 behind remote".
-3. Click **Pull from remote**.
-4. Click **Apply to Qui** → Sync tab opens → Plan → Apply.
+2. Publish tab → Share-repo shows "1 behind remote".
+3. Click **Pull from remote**, then **Preview**.
+4. The fixed rule is listed under **Changes on GitHub not in your Qui**. Click **Take into my Qui**.
 5. Your Qui now has the fix, with your trackers still intact.
 
 ### "I want to try someone's shared Qui automations"
 
-1. Sync tab → Add subscription.
+1. Subscribe tab → Add subscription.
 2. URL: the repo URL they shared with you.
 3. Auth: Public repo (or SSH/token if private).
 4. Pull → Plan → filter to the category you want → Apply.
@@ -291,17 +286,17 @@ Pick any backup from the Backup tab and restore it into the same or a different 
 
 ### "I want to use the same automations on two Qui instances"
 
-1. Export from Instance A.
-2. Sync tab → add subscription with URL `/data/repo` (local).
-3. Plan against Instance B → Apply.
+1. Publish from Instance A and push to your share repository.
+2. Subscribe tab → add a subscription with that repository's URL.
+3. Pull → Plan against Instance B → Apply.
 4. Instance B now has the same rules. Your trackers on B are preserved independently.
 
 ### "I messed up and want to revert a rule"
 
-Old versions of every changed rule are kept in `/data/backups/` with date suffixes (e.g. `Tag Tier 1-2026-04-18.json`). You can manually copy a backup file back to `/data/repo/<folder>/` and then Apply to Qui.
+Old versions of every changed rule are kept in `/data/backups/` with date suffixes (e.g. `Tag Tier 1-2026-04-18.json`). You can copy a backup file back to `/data/repo/<folder>/`, click **Preview**, and take it into your Qui from **Changes on GitHub not in your Qui**. To put back the rules in Qui itself, restore a Qui backup from the Backup tab.
 
 ### "Auto-sync updated a rule I didn't want changed"
 
-1. Go to Sync tab → expand the subscription → uncheck the **Auto** toggle for that rule.
+1. Go to the Subscribe tab → expand the subscription → uncheck the **Auto** toggle for that rule.
 2. In Qui, manually revert the change if needed.
 3. The rule stays synced but now requires manual Apply for future updates.

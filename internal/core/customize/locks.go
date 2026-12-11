@@ -11,8 +11,8 @@ import (
 // parallel.
 //
 // Lock granularity is intentionally narrow: a coarser per-subscription
-// or global lock would serialize unrelated writes (e.g. Phase 1.3's
-// bulk-capture flow would suffer). The map grows with the working
+// or global lock would serialize unrelated writes (the bulk-capture flow
+// would suffer). The map grows with the working
 // set of customized rules but never shrinks — fine in practice since
 // rule counts are bounded by what the subscription holds.
 //

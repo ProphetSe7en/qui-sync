@@ -67,8 +67,7 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 		}
 		// Count rules + collect categories from the cloned repo. The
 		// repo layout is <category>/<Rule Name>.json at root (the legacy
-		// `rules/<category>/` layout is no longer used — see PROJECT.md
-		// "single file-layout convention" 2026-04-19).
+		// `rules/<category>/` layout is no longer used).
 		cloneDir := core.SubscriptionCloneDir(cfg.Paths().Sources, slug)
 		if entries, err := os.ReadDir(cloneDir); err == nil {
 			for _, cat := range entries {
@@ -504,17 +503,8 @@ func (s *Server) handlePlanSubscription(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// Persist the target instance so auto-sync knows where to apply.
-	// __local__ is the symlinked maintainer-side repo used by the
-	// Publish "Apply local rules to my own Qui" flow — auto-sync skips
-	// it explicitly so we mustn't even record a target for that slug
-	// (a stale target_instance_id+0 from a previous build would still
-	// be safe because autosync.go skips by slug, but keeping the state
-	// clean avoids future readers wondering why the synthetic
-	// subscription has a target).
-	if slug != "__local__" {
-		state.SetTargetInstanceID(slug, req.QuiInstanceID)
-		_ = state.Save(cfg.Paths().State)
-	}
+	state.SetTargetInstanceID(slug, req.QuiInstanceID)
+	_ = state.Save(cfg.Paths().State)
 	writeJSON(w, 200, plan)
 }
 
@@ -685,7 +675,13 @@ func (s *Server) handleSetRuleDecision(w http.ResponseWriter, r *http.Request) {
 	if instanceID == 0 {
 		instanceID = snap.TargetInstanceID
 	}
-	if err := state.SetRuleDecision(slug, req.RepoPath, instanceID, req.QuiRuleID, req.Action, nil); err != nil {
+	// A link change is not a priority change: keep the rule's
+	// sort-order override.
+	var override *int
+	if e := snap.Rules[req.RepoPath]; e != nil {
+		override = e.SortOrderOverride
+	}
+	if err := state.SetRuleDecision(slug, req.RepoPath, instanceID, req.QuiRuleID, req.Action, override); err != nil {
 		writeErr(w, 400, err)
 		return
 	}

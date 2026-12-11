@@ -21,6 +21,10 @@ type ExportDiff struct {
 	Removed []DiffEntry
 	Renamed []DiffEntry // same qui_id, different name (rule-level rename)
 	Moved   []DiffEntry // same qui_id, different category (config change)
+	// Incoming lists rule files that changed in the repository without
+	// going through Qui, such as a merged pull request. Export leaves
+	// them as they are; see incoming.go. They are not part of Empty.
+	Incoming []DiffEntry
 }
 
 type DiffEntry struct {
@@ -38,6 +42,19 @@ type DiffEntry struct {
 	// only naming the field. Values are present for short, simple fields;
 	// a nested block like conditions is named without them.
 	FieldChanges []FieldChange `json:"field_changes,omitempty"`
+	// For Incoming entries. FieldChanges then run from the Qui version
+	// (old) to the repository version (new). QuiChanged means the rule
+	// also changed in Qui since it was last published, or qui-sync has
+	// no record of publishing it. NotInQui marks a rule file no Qui rule
+	// writes. File is the rule file's name inside Category.
+	QuiChanged bool `json:"qui_changed,omitempty"`
+	NotInQui   bool `json:"not_in_qui,omitempty"`
+	// DeletedInRepo: the published file was deleted in the repository.
+	DeletedInRepo bool `json:"deleted_in_repo,omitempty"`
+	// RenamedInRepo: the published file was renamed in the repository;
+	// File is the new name.
+	RenamedInRepo bool   `json:"renamed_in_repo,omitempty"`
+	File          string `json:"file,omitempty"`
 }
 
 // FieldChange is one differing top-level key of a rule file. Field keeps
@@ -78,6 +95,13 @@ type ExportOptions struct {
 	// Comments carries per-rule rationale text supplied by the user.
 	// Keys match Include. Empty / missing keys mean "no comment".
 	Comments map[string]string
+
+	// Overwrite lists rules, keyed like Include, whose repository file
+	// changed without going through Qui and which the user chose to
+	// publish their Qui version over. Without it such a rule is left
+	// alone and reported in ExportDiff.Incoming. A key here counts as
+	// included.
+	Overwrite map[string]bool
 }
 
 // RuleKey returns the stable identifier for a rule across the
@@ -97,7 +121,8 @@ func (o ExportOptions) isIncluded(instanceID, quiID int) bool {
 	if o.Include == nil {
 		return true
 	}
-	return o.Include[ruleKey(instanceID, quiID)]
+	key := ruleKey(instanceID, quiID)
+	return o.Include[key] || o.Overwrite[key]
 }
 
 // RunExport performs an end-to-end export:
@@ -132,6 +157,12 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// A pull that stopped halfway leaves conflict markers in the files
+	// and HEAD off the branch. Reading or committing on top of that
+	// would publish the markers.
+	if err := abortInterruptedRebase(ctx, paths.Repo); err != nil {
+		return nil, err
+	}
 
 	state, err := LoadMaintainerState(paths.State)
 	if err != nil {
@@ -139,6 +170,9 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 	}
 
 	diff := &ExportDiff{}
+	// Rule files state points at before this run changes anything. The
+	// scan for rule files nobody tracks skips these.
+	known := knownRulePaths(cfg, state)
 	// Track which (instance, ruleID) we saw this run so we can detect removals.
 	seen := map[int]map[int]bool{}
 	// Files a live rule writes (or keeps) this run, and the slug it writes
@@ -176,6 +210,7 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 			// Excluded rules are invisible to qui-sync: skip entirely, don't
 			// add to seen (so removal detection also skips them).
 			if state.IsExcluded(inst.QuiInstanceID, r.ID) {
+				known[filepath.Join(paths.Repo, inst.Category, RuleFilename(r.Name)+".json")] = true
 				continue
 			}
 			// Per-rule include filter (user deselected this row in the
@@ -187,6 +222,7 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 			// entry still points at the file it owns.
 			if !opts.isIncluded(inst.QuiInstanceID, r.ID) {
 				seen[inst.QuiInstanceID][r.ID] = true
+				known[filepath.Join(paths.Repo, inst.Category, RuleFilename(r.Name)+".json")] = true
 				if skipped, found := state.Lookup(inst.QuiInstanceID, r.ID); found {
 					claimed[filepath.Join(paths.Repo, inst.Category, RuleFilename(r.Name)+".json")] = skipped.Slug
 				} else {
@@ -273,6 +309,7 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 
 			path := filepath.Join(paths.Repo, inst.Category, RuleFilename(r.Name)+".json")
 			claimed[path] = slug
+			known[path] = true
 			renamed := entry != nil && entry.LastName != r.Name
 			oldPath := ""
 			if oldCategory != "" && oldCategory != inst.Category {
@@ -292,8 +329,56 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 				oldPath = filepath.Join(paths.Repo, inst.Category, RuleFilename(entry.LastName)+".json")
 			}
 
+			if oldPath != "" {
+				known[oldPath] = true
+			}
 			existing, existsErr := os.ReadFile(path)
 			exists := existsErr == nil
+			var oldData []byte
+			if oldPath != "" {
+				oldData, _ = os.ReadFile(oldPath)
+			}
+			if exists {
+				fileJSON = withRepoDescription(fileJSON, existing)
+			} else if oldData != nil {
+				fileJSON = withRepoDescription(fileJSON, oldData)
+			}
+			// A file that was published and has since been deleted,
+			// renamed, or edited in place of a rename in Qui: the
+			// repository moved on, and writing Qui's version would undo
+			// it. Edits to a file that is still in place are checked
+			// further down, once it is clear the two differ.
+			if entry != nil && !opts.Overwrite[ruleKey(inst.QuiInstanceID, r.ID)] {
+				if in := movedOnInRepo(ctx, paths.Repo, inst, r, entry, slug, path, exists, oldPath, oldData, fileJSON); in != nil {
+					if in.File != filepath.Base(path) {
+						known[filepath.Join(paths.Repo, inst.Category, in.File)] = true
+					}
+					diff.Incoming = append(diff.Incoming, *in)
+					diff.Renamed = dropRuleEntry(diff.Renamed, inst.QuiInstanceID, r.ID)
+					diff.Moved = dropRuleEntry(diff.Moved, inst.QuiInstanceID, r.ID)
+					continue
+				}
+			}
+			// "Publish mine" on a rule renamed in the repository: the
+			// renamed file is the change being replaced, so it goes.
+			// Left in place, the rule would be published twice under one
+			// _slug, and the stray file would show as a new rule.
+			if entry != nil && opts.Overwrite[ruleKey(inst.QuiInstanceID, r.ID)] && oldPath == "" && !exists {
+				dir := filepath.Dir(path)
+				if file, data := fileWithSlug(dir, slug); file != "" && file != filepath.Base(path) {
+					oldPath = filepath.Join(dir, file)
+					oldData = data
+					known[oldPath] = true
+					fileJSON = withRepoDescription(fileJSON, data)
+					diff.Updated = append(diff.Updated, DiffEntry{
+						Slug: slug, Category: inst.Category, Name: r.Name, QuiID: r.ID,
+						InstanceID:    inst.QuiInstanceID,
+						Comment:       ruleComment,
+						ChangedFields: computeChangedFields(data, fileJSON),
+						FieldChanges:  computeFieldChanges(data, fileJSON),
+					})
+				}
+			}
 			if exists && oldPath == "" {
 				// Compare semantic JSON (ignore whitespace).
 				if jsonEqual(existing, fileJSON) {
@@ -302,7 +387,31 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 						state.Assign(inst.QuiInstanceID, r.ID, slug, r.Name, inst.Category)
 						stateDirty = true
 					}
+					if state.SetPublishedHash(inst.QuiInstanceID, r.ID, ruleContentHash(existing)) {
+						stateDirty = true
+					}
 					continue
+				}
+				// The file differs from Qui. If the repository moved on
+				// since the last publish, the change did not come from
+				// Qui, and writing Qui's version would undo it.
+				if !opts.Overwrite[ruleKey(inst.QuiInstanceID, r.ID)] {
+					baseline := ""
+					if entry != nil {
+						baseline = entry.PublishedHash
+					}
+					rel := filepath.Join(inst.Category, RuleFilename(r.Name)+".json")
+					if kind := classifyDifference(ctx, paths.Repo, rel, baseline, existing, fileJSON); kind != changedInQui {
+						diff.Incoming = append(diff.Incoming, DiffEntry{
+							Slug: slug, Category: inst.Category, Name: r.Name, QuiID: r.ID,
+							InstanceID:   inst.QuiInstanceID,
+							File:         filepath.Base(rel),
+							QuiChanged:   kind == changedInBoth,
+							FieldChanges: computeFieldChanges(fileJSON, existing),
+						})
+						diff.Renamed = dropRuleEntry(diff.Renamed, inst.QuiInstanceID, r.ID)
+						continue
+					}
 				}
 				// If only the `name` field differs and the rule was renamed,
 				// treat it as a pure rename — already logged above, skip Updated.
@@ -381,6 +490,7 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 				}
 			}
 			state.Assign(inst.QuiInstanceID, r.ID, slug, r.Name, inst.Category)
+			state.SetPublishedHash(inst.QuiInstanceID, r.ID, ruleContentHash(fileJSON))
 			stateDirty = true
 		}
 
@@ -528,6 +638,12 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 		}
 	}
 
+	newFiles, err := newRepoRuleFiles(cfg, state, known)
+	if err != nil {
+		return nil, fmt.Errorf("scan repository for new rule files: %w", err)
+	}
+	diff.Incoming = append(diff.Incoming, newFiles...)
+
 	if !dryRun && !diff.Empty() {
 		if err := AppendChangelog(paths.Repo, diff, time.Now(), opts.Note); err != nil {
 			return nil, err
@@ -632,6 +748,11 @@ func buildRuleFile(r Automation, slug string, cfg *Config, sortOrder int) ([]byt
 	// cfg.ReverseMappings is accepted but unused in v0.1 — see TODO above.
 	_ = cfg.ReverseMappings
 
+	return encodeRuleFile(out)
+}
+
+// encodeRuleFile writes a rule file in its published layout.
+func encodeRuleFile(out ruleFileOut) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetIndent("", "  ")
@@ -933,4 +1054,11 @@ func sortDiffSlices(d *ExportDiff) {
 	sortByCategorySlug(d.Removed)
 	sortByCategorySlug(d.Renamed)
 	sortByCategorySlug(d.Moved)
+	sort.Slice(d.Incoming, func(i, j int) bool {
+		a, b := d.Incoming[i], d.Incoming[j]
+		if a.Category != b.Category {
+			return a.Category < b.Category
+		}
+		return a.File < b.File
+	})
 }

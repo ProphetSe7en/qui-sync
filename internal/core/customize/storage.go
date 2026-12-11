@@ -4,10 +4,8 @@
 // rule, persists it, and re-applies it on every upstream pull so
 // personal touches survive maintainer updates.
 //
-// See dev/docs/personal-overrides-spec.md for the design — particularly
-// the "Three-layer merge architecture" section that frames where this
-// package sits in the apply pipeline (Layer 2, between upstream baseline
-// and consumer-managed field preservation).
+// In the apply pipeline this package is layer 2 of three: it sits between
+// the upstream baseline and the preservation of consumer-managed fields.
 package customize
 
 import (

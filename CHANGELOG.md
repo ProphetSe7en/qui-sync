@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.6.12-dev
+
+### Changed
+
+- **Auto-sync leaves rules you changed in Qui alone.** Every subscribed rule now has a status: up to date, update available, changed in Qui, update plus your change, missing in Qui, or needs review. Auto-sync writes a rule only when the repo or your saved changes have something new and the rule is untouched in Qui, instead of rewriting every rule on every run. A rule you edited in Qui shows on the Subscribe tab with **Keep my version** and **Use the repo's version**.
+- **Publishing no longer overwrites changes made on GitHub.** A rule file that was changed, renamed or deleted in the repository without going through Qui, for example by a merged pull request, used to be replaced with your Qui version on the next publish. It is now listed on the Publish tab under **Changes on GitHub not in your Qui**. **Take into my Qui** brings the change in (your trackers, on/off, dry run and notify settings stay as they are), **Stop sharing it** handles a rule deleted on GitHub, and ticking **Publish mine** puts your version back on purpose. Rule files with no rule in your Qui are offered as new rules, created switched off. This replaces the old Apply to Qui button.
+- **Qui is backed up before every write.** Apply, auto-sync, Take into my Qui and restore save a backup of the Qui instance first, and write nothing if the backup fails. These show in the Backups list as "before sync" or "before restore", and the newest 10 of each are kept per instance.
+- **A restore tells you what it did.** Rules that could not be restored are listed with the reason. Subscribed rules follow a rule restored from backup under a new id when its name and content match. Two rules with the same name are each put back in their own place, and when a name cannot tell them apart, the restore says so instead of guessing.
+- **Version and a Support project link under the logo.** The link opens a new **Support qui-sync** section at the bottom of Settings.
+
+### Fixed
+
+- **Updates keep fields the repo rule does not have.** A setting that only exists in your Qui, for example from a newer Qui version, is no longer reset on every update.
+- **A repository that stops answering no longer holds up auto-sync** for every other subscription. Downloads, push, pull and reset give up after a few minutes, and no stray processes are left behind.
+- **A push that runs into a conflicting change on GitHub** no longer leaves the working copy half-merged.
+- **Skipping a rule and including it again** keeps it linked to the same Qui rule, and turning Auto off or skipping a rule while auto-sync is running takes effect for that run too.
+- **Create new for all** saves the choice for each rule, so Apply creates them as asked.
+- **Saves no longer collide.** Two saves at once, such as auto-sync and a click in the UI, could leave a broken state file. Each rule Apply creates is also remembered straight away, so a run that stops partway does not create it again later.
+- **Priority, exclude and category changes made while publishing are kept,** and renaming a category moves its rule files with it.
+- **Descriptions in rule files are kept** when the rule is published again.
+- **Restore no longer risks removing the backup it is restoring** when the backup list is full.
+
+### Upgrading
+
+- State files now record the version that wrote them, and a later qui-sync that changes the format keeps the old file next to the new one. Going back from this version to v0.6.11 or older loses the new per-rule records (what was applied and published), so the first runs after a downgrade treat rules as new. From this version on, an older qui-sync refuses to start on newer state files instead.
+
 ## v0.6.11-dev
 
 ### Fixed

@@ -568,6 +568,9 @@ func (s *Server) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 	s.cfgWriteMu.Lock()
 	defer s.cfgWriteMu.Unlock()
 	cfg := s.getConfig()
+	// The folder move and the state change must not interleave with an
+	// export, which writes into the category folder and saves state.
+	defer core.LockRepo(cfg)()
 
 	// Find the target instance in config and check for collisions.
 	targetIdx := -1
@@ -599,21 +602,20 @@ func (s *Server) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 
 	// 1. Move on-disk folder if it exists. We do this before mutating state
 	// so a filesystem error aborts cleanly.
-	oldDir := filepath.Join(cfg.Paths().Repo, "rules", oldCat)
-	newDir := filepath.Join(cfg.Paths().Repo, "rules", newCat)
-	if _, err := os.Stat(oldDir); err == nil {
-		if _, err := os.Stat(newDir); err == nil {
-			writeErr(w, 409, fmt.Errorf("folder rules/%s already exists on disk — move or merge manually", newCat))
+	repo := cfg.Paths().Repo
+	for _, sub := range []string{"", "archive"} {
+		if _, err := os.Stat(filepath.Join(repo, sub, oldCat)); err != nil {
+			continue // nothing to move there
+		}
+		if _, err := os.Stat(filepath.Join(repo, sub, newCat)); err == nil {
+			rel := filepath.Join(sub, newCat)
+			writeErr(w, 409, fmt.Errorf("folder %s already exists in the repository; move or merge it by hand", rel))
 			return
 		}
-		if err := os.MkdirAll(filepath.Dir(newDir), 0o755); err != nil {
-			writeErr(w, 500, err)
-			return
-		}
-		if err := os.Rename(oldDir, newDir); err != nil {
-			writeErr(w, 500, fmt.Errorf("move rules/%s → rules/%s: %w", oldCat, newCat, err))
-			return
-		}
+	}
+	if err := core.MoveCategoryFolders(r.Context(), repo, oldCat, newCat); err != nil {
+		writeErr(w, 500, err)
+		return
 	}
 
 	// 2. Update state entries — any rule in this instance whose category
@@ -665,6 +667,7 @@ func (s *Server) handleSetSortOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.getConfig()
+	defer core.LockRepo(cfg)()
 	state, err := core.LoadMaintainerState(cfg.Paths().State)
 	if err != nil {
 		writeErr(w, 500, err)
@@ -709,6 +712,7 @@ func (s *Server) handleResetSortOrders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.getConfig()
+	defer core.LockRepo(cfg)()
 	state, err := core.LoadMaintainerState(cfg.Paths().State)
 	if err != nil {
 		writeErr(w, 500, err)
@@ -740,6 +744,7 @@ func (s *Server) handleSetInstanceExclude(w http.ResponseWriter, r *http.Request
 		return
 	}
 	cfg := s.getConfig()
+	defer core.LockRepo(cfg)()
 	state, err := core.LoadMaintainerState(cfg.Paths().State)
 	if err != nil {
 		writeErr(w, 500, err)
@@ -767,6 +772,7 @@ func (s *Server) handleSetExclude(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.getConfig()
+	defer core.LockRepo(cfg)()
 	state, err := core.LoadMaintainerState(cfg.Paths().State)
 	if err != nil {
 		writeErr(w, 500, err)
@@ -885,6 +891,11 @@ type exportRequest struct {
 	// Comments carries optional per-rule rationale text supplied by the
 	// user. Keys match Include. Empty / missing entries are dropped.
 	Comments map[string]string `json:"comments,omitempty"`
+
+	// Overwrite lists rules (same keys as Include) whose repository file
+	// changed without going through Qui and which the user chose to
+	// publish their Qui version over. Ignored on preview.
+	Overwrite []string `json:"overwrite,omitempty"`
 }
 
 func (s *Server) doExport(w http.ResponseWriter, r *http.Request, dryRun bool) {
@@ -924,6 +935,12 @@ func (s *Server) doExport(w http.ResponseWriter, r *http.Request, dryRun bool) {
 			opts.Include[k] = true
 		}
 	}
+	if !dryRun && len(req.Overwrite) > 0 {
+		opts.Overwrite = make(map[string]bool, len(req.Overwrite))
+		for _, k := range req.Overwrite {
+			opts.Overwrite[k] = true
+		}
+	}
 	if len(req.Comments) > 0 {
 		opts.Comments = make(map[string]string, len(req.Comments))
 		for k, v := range req.Comments {
@@ -958,6 +975,7 @@ func (s *Server) doExport(w http.ResponseWriter, r *http.Request, dryRun bool) {
 		"renamed":       diff.Renamed,
 		"removed":       diff.Removed,
 		"moved":         diff.Moved,
+		"incoming":      diff.Incoming,
 		"git_committed": gitCommitted,
 	})
 }
@@ -1048,6 +1066,11 @@ func (s *Server) handleResetLocalToRemote(w http.ResponseWriter, r *http.Request
 		writeErr(w, 500, err)
 		return
 	}
+	// The files now hold the remote's version, not what this install
+	// last exported. Export goes by git history from here.
+	if err := core.ForgetPublishedState(cfg); err != nil {
+		log.Printf("forget published state after reset: %v", err)
+	}
 	writeJSON(w, 200, map[string]string{"status": "reset"})
 }
 
@@ -1097,39 +1120,38 @@ func (s *Server) handleRepoStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleApplyToQui is a convenience endpoint that creates a temporary
-// subscription pointing at the local repo (/data/repo) and runs
-// Plan+Apply through the normal Sync engine. This gives maintainers
-// a "reverse export" flow: edit files → Apply to Qui, with the same
-// 3-layer merge that preserves trackers and user-owned fields.
-func (s *Server) handleApplyToQui(w http.ResponseWriter, r *http.Request) {
-	cfg := s.getConfig()
-	state := s.getConsumerState()
-	repoDir := cfg.Paths().Repo
-
-	// Ensure a __local__ subscription exists pointing at the repo dir.
-	const localSlug = "__local__"
-	if state.SubscriptionSnapshot(localSlug) == nil {
-		_ = state.AddSubscription(localSlug, repoDir, "HEAD", core.SubscriptionAuth{Mode: core.GitAuthPublic}, "", 0)
-		_ = state.Save(cfg.Paths().State)
+// handleTakeIncoming writes repository versions of rules into the
+// maintainer's Qui: the answer to "changes on GitHub not in your Qui".
+// Only on this explicit request; every instance is backed up first.
+func (s *Server) handleTakeIncoming(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Items []core.TakeItem `json:"items"`
 	}
-
-	// Create a symlink from the expected clone dir to the actual repo
-	// so PlanSync can find the rules without a real git clone.
-	sourcesDir := cfg.Paths().Sources
-	linkPath := core.SubscriptionCloneDir(sourcesDir, localSlug)
-	_ = os.MkdirAll(sourcesDir, 0o755)
-	_ = os.RemoveAll(linkPath)
-	if err := os.Symlink(repoDir, linkPath); err != nil {
-		writeErr(w, 500, fmt.Errorf("symlink local repo: %w", err))
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&req); err != nil {
+		writeErr(w, 400, fmt.Errorf("invalid request: %w", err))
 		return
 	}
-
-	writeJSON(w, 200, map[string]any{
-		"status":  "ready",
-		"slug":    localSlug,
-		"message": "Local repo linked. Use the Sync tab to Plan and Apply against a Qui instance.",
-	})
+	if len(req.Items) == 0 {
+		writeErr(w, 400, fmt.Errorf("no rules to take"))
+		return
+	}
+	for _, it := range req.Items {
+		if it.InstanceID <= 0 || it.QuiID < 0 {
+			writeErr(w, 400, fmt.Errorf("invalid rule reference"))
+			return
+		}
+	}
+	client, err := s.newClient()
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	result, err := core.TakeIncoming(r.Context(), s.getConfig(), client, req.Items)
+	if err != nil {
+		writeErr(w, 502, err)
+		return
+	}
+	writeJSON(w, 200, result)
 }
 
 func (s *Server) handleRepoPull(w http.ResponseWriter, r *http.Request) {

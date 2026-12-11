@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"log"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -84,18 +86,18 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 	if len(slugs) == 0 {
 		return
 	}
+	// Same order every tick, so the log reads the same way each time.
+	sort.Strings(slugs)
 
 	for _, slug := range slugs {
 		if ctx.Err() != nil {
 			return
 		}
-		// Skip the synthetic __local__ subscription — it's a symlink to
-		// the maintainer's own /data/repo working tree, used only by the
-		// "Apply local rules to my own Qui" flow on the Publish tab.
-		// Auto-syncing it would call FetchSubscription → git fetch +
-		// reset --hard FETCH_HEAD on the maintainer's working tree,
-		// wiping any locally-exported but unpushed rule files.
-		if slug == "__local__" {
+		// Older builds made a hidden subscription whose clone is a
+		// symlink to the maintainer's working copy. Startup removes it
+		// (RemoveLegacyLocalSubscription); this guard stays so a fetch
+		// can never hard-reset that working copy.
+		if slug == legacyLocalSlug {
 			continue
 		}
 		sub := state.SubscriptionSnapshot(slug)
@@ -120,9 +122,11 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 		// Build decisions for auto-apply this tick. Three categories
 		// of rule funnel in here:
 		//
-		//   1. State-backed rules with AutoSync=true: standard
-		//      auto-update flow — re-applied with PreservedFields
-		//      keeping the user's enabled/trackers/intervals.
+		//   1. State-backed rules with AutoSync=true: applied only when
+		//      their status is update_available (repo or customization
+		//      changed, Qui untouched), with PreservedFields keeping the
+		//      user's enabled/trackers/intervals. A rule changed in Qui
+		//      is logged and left alone.
 		//   2. State-backed rules with AutoSync=false: skipped (the
 		//      user has opted out of automatic updates for this rule).
 		//   3. Brand-new rules (no state): auto-CREATED in the user's
@@ -136,6 +140,7 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 		// the rule auto-applied later just because the maintainer
 		// pushed an update to it.
 		var decisions []SyncApplyDecision
+		var changedInQui []string
 		for _, pr := range plan.Rules {
 			entry := sub.Rules[pr.RepoPath]
 			if entry != nil && entry.LinkedAction == "skip" {
@@ -144,6 +149,26 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 			// Per-rule opt-out for state-backed rules.
 			if entry != nil && !entry.AutoSync {
 				continue
+			}
+			// Linked rules are written only when the repo side has
+			// something new and the rule is untouched in Qui. A rule
+			// the user changed in Qui is reported, never overwritten:
+			// the user keeps their version or takes the repo's in the
+			// Subscribe tab.
+			if pr.Status != "" {
+				switch pr.Status {
+				case RuleStatusUpdateAvailable:
+					// apply below
+				case RuleStatusUpToDate:
+					continue
+				case RuleStatusChangedInQui, RuleStatusUpdateAndChanged:
+					changedInQui = append(changedInQui, pr.RepoPath)
+					continue
+				default:
+					// missing_in_qui, needs_review: nothing auto-sync
+					// can do; the Subscribe tab shows them.
+					continue
+				}
 			}
 			// Safety guard for new rules (no state yet): only let
 			// create_new through. PlanSync's match-by-name fallback
@@ -192,15 +217,19 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 			deactivate = append(deactivate, rem.RepoPath)
 		}
 
+		if len(changedInQui) > 0 {
+			log.Printf("[auto-sync] %s: %d rule(s) changed in Qui, left as they are: %s", slug, len(changedInQui), strings.Join(changedInQui, ", "))
+		}
 		if len(decisions) == 0 && len(deactivate) == 0 {
 			log.Printf("[auto-sync] %s: pulled %s, no auto-sync rules with changes", slug, newSHA[:7])
 			continue
 		}
 
 		result, err := ApplySync(ctx, cfg, client, state, slug, SyncApplyRequest{
-			QuiInstanceID:     sub.TargetInstanceID,
-			Decisions:         decisions,
-			DeactivateRemoved: deactivate,
+			QuiInstanceID:        sub.TargetInstanceID,
+			Decisions:            decisions,
+			DeactivateRemoved:    deactivate,
+			OnlyIfUnchangedInQui: true,
 		})
 		if err != nil {
 			log.Printf("[auto-sync] apply %s: %v", slug, err)
@@ -211,11 +240,14 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 		nU := len(result.Updated)
 		nF := len(result.Failed)
 		nD := len(result.Deactivated)
-		log.Printf("[auto-sync] %s: %d created, %d updated, %d deactivated, %d failed, %d need review", slug, nC, nU, nD, nF, len(result.NeedsReview))
+		log.Printf("[auto-sync] %s: %d created, %d updated, %d deactivated, %d failed, %d need review (backup %s)", slug, nC, nU, nD, nF, len(result.NeedsReview), result.Backup)
 		// Rules held back for review are left unchanged in Qui. Name
 		// them, since auto-sync has no UI of its own: without this line
 		// a rule with an unreadable customization stops updating with
 		// no visible reason.
+		for _, la := range result.LeftAlone {
+			log.Printf("[auto-sync] %s: %s was changed in Qui while syncing, left as it is", slug, la.RepoPath)
+		}
 		for _, nr := range result.NeedsReview {
 			kind := ""
 			if nr.Conflict != nil {

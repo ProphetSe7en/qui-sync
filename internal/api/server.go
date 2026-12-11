@@ -10,6 +10,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log"
 	"net/http"
@@ -55,6 +56,17 @@ func NewServer(cfgPath string, cfg *core.Config, staticFS fs.FS, version string)
 	consumerState, err := core.LoadConsumerState(cfg.Paths().State)
 	if err != nil {
 		return nil, err
+	}
+	// The maintainer state is read per request. Check it here too, so a
+	// file from a newer version stops the server at startup with one
+	// clear message instead of failing every Publish.
+	if _, err := core.LoadMaintainerState(cfg.Paths().State); errors.Is(err, core.ErrStateTooNew) {
+		return nil, err
+	}
+	if removed, err := core.RemoveLegacyLocalSubscription(cfg, consumerState); err != nil {
+		log.Printf("remove the old local Apply-to-Qui link: %v", err)
+	} else if removed {
+		log.Printf("removed the old local Apply-to-Qui link; incoming changes are now on the Publish page")
 	}
 	return &Server{
 		cfg:           cfg,
@@ -159,7 +171,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/repo/status", s.handleRepoStatus)
 	mux.HandleFunc("POST /api/repo/push", s.handleRepoPush)
 	mux.HandleFunc("POST /api/repo/pull", s.handleRepoPull)
-	mux.HandleFunc("POST /api/repo/apply-to-qui", s.handleApplyToQui)
+	mux.HandleFunc("POST /api/repo/take", s.handleTakeIncoming)
 	mux.HandleFunc("PUT /api/excludes", s.handleSetExclude)
 	mux.HandleFunc("PUT /api/excludes/instance", s.handleSetInstanceExclude)
 	mux.HandleFunc("PUT /api/instances/{id}/category", s.handleRenameCategory)
@@ -210,8 +222,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/instances", s.handleAddInstance)
 	mux.HandleFunc("DELETE /api/instances/{id}", s.handleRemoveInstance)
 
-	// Personal customizations (Phase 1.2). See
-	// dev/docs/personal-overrides-spec.md for design.
+	// Personal customizations.
 	mux.HandleFunc("POST /api/subscriptions/setup-diff", s.handleSetupDiff)
 	mux.HandleFunc("PUT /api/subscriptions/{sub}/rules/customize", s.handleSetRuleCustomizing)
 	mux.HandleFunc("POST /api/subscriptions/{sub}/rules/{slug}/capture", s.handleCaptureCustomization)

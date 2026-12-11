@@ -7,7 +7,7 @@ go 1.26.0
 // matters because the standard library ships security fixes in patch
 // releases. Bump together with the Dockerfile builder image and the Go
 // version in .github/workflows/ci.yml.
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/evanphx/json-patch/v5 v5.9.11

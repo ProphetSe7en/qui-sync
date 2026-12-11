@@ -121,8 +121,8 @@ func TestExportRuleRecreatedUnderSameName(t *testing.T) {
 // nothing active) and checks what a user gets once they update: the rule
 // comes back as an active file and the stale archive copy is cleaned up.
 // The slug stays "-2" because it is the published identity of the rule by
-// then; renaming it is a user decision, not something an export should do
-// behind their back.
+// then; renaming it is for the maintainer to choose, not something an
+// export should do behind their back.
 func TestExportRepairsAlreadyBrokenRecreate(t *testing.T) {
 	repo := t.TempDir()
 	qui := newQuiStub(t)

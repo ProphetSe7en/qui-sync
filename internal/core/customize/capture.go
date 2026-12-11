@@ -373,7 +373,7 @@ func rewriteAppendsToTrailingMarker(patch jsondiff.Patch, upstream []byte) jsond
 // reorderings, which this strip does NOT recognise. Real-world
 // trackerDomains reorderings hit the auto-preserved strip first
 // (trackerDomains is in DefaultPreservedFields) so the gap rarely
-// bites in production. Phase 1.x polish if/when users report
+// bites in production. Worth revisiting if users report
 // reordering noise on non-preserved arrays.
 //
 // Allocates a fresh slice — never mutates the caller's input (review
