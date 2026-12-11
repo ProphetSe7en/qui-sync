@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.13-dev
+
+### Security
+
+- **Limited password guessing.** Login, the setup wizard and password change accept 5 attempts per minute from one address, then ask you to wait, saying how long. With HTTP Basic authentication the same limit applies to wrong passwords on any page, while a browser sending the right password is never held back. Each failed attempt is logged on one line with the address, username and browser, which fail2ban or CrowdSec can match.
+- **Passphrases are accepted.** A password of 16 or more characters no longer needs a mix of character types. Passwords longer than 72 bytes are refused, because only the first 72 would count.
+- **The login form is only used in Forms mode.** With Basic authentication, the browser's own login box is the way in.
+
 ## v0.6.12-dev
 
 ### Changed

@@ -11,6 +11,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
@@ -66,7 +67,7 @@ var setupTmpl = template.Must(template.New("setup").Parse(`<!DOCTYPE html>
     <input type="text" name="username" value="{{.Username}}" required autofocus autocomplete="username">
     <label>Password</label>
     <input type="password" name="password" required autocomplete="new-password">
-    <div class="hint">At least 10 characters, with at least 2 of: uppercase, lowercase, digit, symbol.</div>
+    <div class="hint">At least 10 characters, with at least 2 of: uppercase, lowercase, digit, symbol. A passphrase of 16 or more characters needs no mix.</div>
     <label>Confirm password</label>
     <input type="password" name="password_confirm" required autocomplete="new-password">
     <button type="submit">Create account</button>
@@ -202,6 +203,13 @@ func (h *AuthHandlers) handleLoginSubmit(w http.ResponseWriter, r *http.Request)
 		http.Redirect(w, r, "/setup", http.StatusFound)
 		return
 	}
+	// The form only takes passwords in Forms mode. In Basic mode the
+	// browser popup is the way in, with its own limit; accepting the form
+	// as well would give a second allowance of guesses per minute.
+	if h.Store.Config().Mode != auth.ModeForms {
+		http.Error(w, "The login form is not in use. Authentication is set to "+string(h.Store.Config().Mode)+".", http.StatusNotFound)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	if err := r.ParseForm(); err != nil {
 		h.renderLoginError(w, r, "", "Invalid form data")
@@ -211,6 +219,7 @@ func (h *AuthHandlers) handleLoginSubmit(w http.ResponseWriter, r *http.Request)
 	password := r.FormValue("password")
 
 	if !h.Store.VerifyPassword(username, password) {
+		auth.LogAuthFailed(r, h.Store, "login", username, "bad_credentials")
 		// Generic error — do not distinguish "wrong user" from "wrong pw".
 		h.renderLoginError(w, r, username, "Invalid username or password")
 		return
@@ -374,6 +383,9 @@ func (h *AuthHandlers) handleChangePassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := h.Store.ChangePassword(req.CurrentPassword, req.NewPassword); err != nil {
+		if errors.Is(err, auth.ErrWrongCurrentPassword) {
+			auth.LogAuthFailed(r, h.Store, "change_password", h.Store.Username(), "wrong_current_password")
+		}
 		writeAuthJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -579,15 +591,20 @@ func InitAuth(ctx context.Context, getCfg func() *core.Config, version string, m
 
 	authHandlers := &AuthHandlers{Store: store, Version: version}
 
+	// The endpoints that accept a password are limited to 5 attempts per
+	// minute per client IP, answering 429 with Retry-After beyond that.
+	// HTTP Basic mode is limited inside auth.Middleware.
+	rateLimit := auth.AuthRateLimitMiddleware(store)
+
 	mux.HandleFunc("GET /setup", authHandlers.handleSetupPage)
-	mux.HandleFunc("POST /setup", authHandlers.handleSetupSubmit)
+	mux.Handle("POST /setup", rateLimit(http.HandlerFunc(authHandlers.handleSetupSubmit)))
 	mux.HandleFunc("GET /login", authHandlers.handleLoginPage)
-	mux.HandleFunc("POST /login", authHandlers.handleLoginSubmit)
+	mux.Handle("POST /login", rateLimit(http.HandlerFunc(authHandlers.handleLoginSubmit)))
 	mux.HandleFunc("POST /logout", authHandlers.handleLogout)
 	mux.HandleFunc("GET /api/auth/status", authHandlers.handleAuthStatus)
 	mux.HandleFunc("GET /api/auth/api-key", authHandlers.handleGetAPIKey)
 	mux.HandleFunc("POST /api/auth/regenerate-api-key", authHandlers.handleRegenAPIKey)
-	mux.HandleFunc("POST /api/auth/change-password", authHandlers.handleChangePassword)
+	mux.Handle("POST /api/auth/change-password", rateLimit(http.HandlerFunc(authHandlers.handleChangePassword)))
 	// /api/health intentionally NOT registered here — qui-sync's
 	// Server.RegisterRoutes owns the canonical handler (with version +
 	// uptime fields), and the auth-package allowlist treats the path as

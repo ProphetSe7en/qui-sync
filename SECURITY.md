@@ -58,7 +58,16 @@ The design assumes:
 
 - **Authentication is required by default.** A first run sends you to a setup
   wizard that creates the admin account, so there are no default credentials.
-  Passwords are hashed with bcrypt at cost 12.
+  Passwords are hashed with bcrypt at cost 12. A password needs 10 characters
+  with a mix of at least two character types, or 16 characters as a passphrase,
+  and at most 72 bytes, the most bcrypt uses.
+- **Limited password guessing.** Login, setup and password change accept 5
+  attempts per minute from one address, then answer `429` with a
+  `Retry-After` header. In HTTP Basic mode the same limit applies to wrong
+  passwords on any request, while the right password is never held back. Each
+  failed attempt is logged on one line
+  (`auth: login_failed ip=... username="..." reason=... user_agent="..."`),
+  which fail2ban or CrowdSec can match.
 - **Three auth modes.** Forms with a session cookie (default), HTTP Basic for
   reverse-proxy setups, and None, which requires an explicit environment
   variable to confirm you meant it.
@@ -78,19 +87,20 @@ The design assumes:
   in the state file, which holds paths rather than values.
 - **Tokens are stripped from anything displayed.** A git remote URL that carries
   a token is sanitised before it reaches the UI or the logs.
-- **Read-only against Qui.** The Qui client refuses any request that is not a
-  GET, so an export cannot modify the Qui instance it reads from.
+- **Qui is changed only by actions you start or schedule, after a backup.** Publishing only
+  reads from Qui. Applying a subscription, auto-sync, Take into my Qui and
+  restore write to Qui, and each takes a backup of the instance first and
+  writes nothing if the backup fails.
 - **One public endpoint.** `/api/health` returns a liveness signal and no data,
   so container healthchecks work in every auth mode. The login, setup and
   static asset paths are public by necessity. Everything else requires auth.
 
 ### What qui-sync does not do, by design
 
-- **No rate limiting on the login endpoint.** Put a reverse proxy in front of
-  it (fail2ban, CrowdSec, or your proxy's own throttling) if the UI is reachable
-  from an untrusted network. Basic auth without a rate limit is a CPU
-  amplification vector, so prefer Forms mode in that setup.
-- **No account lockout**, for the same reason.
+- **No account lockout.** The limit is per address and lifts after a minute,
+  so someone guessing cannot lock you out of your own account. It does not
+  stop guessing spread over many addresses; put a reverse proxy with fail2ban
+  or CrowdSec in front if the UI is reachable from an untrusted network.
 - **No encryption at rest for the Qui API key or git tokens.** They are stored
   as files with mode 0600, the same trust model Radarr and Sonarr use for their
   own API keys. An attacker who can read `/config/` could read a local keystore

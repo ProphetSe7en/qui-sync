@@ -17,11 +17,9 @@
 // (default — needs session cookie, valid Basic header, API key, or
 // local-address bypass).
 //
-// Known limitation: Basic auth mode performs a bcrypt verify on every
-// request (~250ms). This is a CPU-amplification DoS vector without rate
-// limiting. Rate limiting on auth endpoints lands in Phase 2 of the
-// security hardening plan. Users should prefer Forms auth or front the
-// app with a reverse proxy that handles auth.
+// Basic auth mode performs a bcrypt verify on every request (~250ms).
+// Failed checks are limited per client IP (see authguard.go), so neither
+// guessing nor the CPU cost of guessing is unbounded.
 package auth
 
 import (
@@ -40,6 +38,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -354,6 +353,14 @@ func (s *Store) VerifyPassword(username, password string) bool {
 		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 		return false
 	}
+	// Reject above bcrypt's 72-byte limit before the compare. bcrypt
+	// returns ErrPasswordTooLong on a faster path than a plain mismatch,
+	// which would leak length through timing. validatePassword caps new
+	// passwords too; this covers a hash stored before that cap existed.
+	if len(password) > 72 {
+		_ = bcrypt.CompareHashAndPassword(dummyHash, dummyHash)
+		return false
+	}
 	return bcrypt.CompareHashAndPassword([]byte(c.PasswordHash), []byte(password)) == nil
 }
 
@@ -471,8 +478,8 @@ func (s *Store) ChangePassword(oldPw, newPw string) error {
 	// requires session/API key/local bypass), so timing-based enumeration
 	// is not the concern. What we're preventing is session-hijack escalation
 	// to persistent admin via password replacement without knowing old pw.
-	if err := bcrypt.CompareHashAndPassword([]byte(s.creds.PasswordHash), []byte(oldPw)); err != nil {
-		return errors.New("current password is incorrect")
+	if len(oldPw) > 72 || bcrypt.CompareHashAndPassword([]byte(s.creds.PasswordHash), []byte(oldPw)) != nil {
+		return ErrWrongCurrentPassword
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPw), 12)
 	if err != nil {
@@ -646,10 +653,23 @@ func validateUsername(u string) error {
 	return nil
 }
 
-// validatePassword enforces: min 10 chars, at least 2 of {upper, lower, digit, symbol}.
+// validatePassword enforces: min 10 chars, max 72 bytes (bcrypt's limit),
+// and at least 2 of {upper, lower, digit, symbol} unless the password is a
+// passphrase of 16+ characters.
 func validatePassword(pw string) error {
 	if len(pw) < 10 {
 		return errors.New("password must be at least 10 characters")
+	}
+	if len(pw) > 72 {
+		// bcrypt ignores everything past 72 bytes, so two long passwords
+		// that share their first 72 bytes would both work. Reject instead.
+		return errors.New("password must be at most 72 bytes (72 characters if it uses only English letters, digits and symbols)")
+	}
+	if utf8.RuneCountInString(pw) >= 16 {
+		// Length alone gives enough entropy; no character-class rule.
+		// Counted in characters, not bytes, so a short password in a
+		// multi-byte script does not pass as a passphrase.
+		return nil
 	}
 	var hasUpper, hasLower, hasDigit, hasSymbol bool
 	for _, r := range pw {
@@ -671,7 +691,7 @@ func validatePassword(pw string) error {
 		}
 	}
 	if count < 2 {
-		return errors.New("password must contain at least 2 of: uppercase, lowercase, digit, symbol")
+		return errors.New("password must contain at least 2 of: uppercase, lowercase, digit, symbol (or use a passphrase of 16+ characters)")
 	}
 	return nil
 }
@@ -817,7 +837,32 @@ func (s *Store) Middleware(next http.Handler) http.Handler {
 
 		case ModeBasic:
 			user, pass, ok := r.BasicAuth()
-			if !ok || !s.VerifyPassword(user, pass) {
+			if !ok {
+				// No credentials yet: the browser's first request. Not a
+				// failed attempt, just ask for them.
+				w.Header().Set("WWW-Authenticate", `Basic realm="qui-sync", charset="UTF-8"`)
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			// Only failures count here (see failureLimiter): every
+			// request in Basic mode carries the password.
+			// Failures are counted, and checks in progress count too, so
+			// parallel guesses cannot slip under the cap (see
+			// failureLimiter).
+			ip := clientIPForRateLimit(r, s)
+			ok, retryAfter := basicAuthFailures.begin(ip)
+			if !ok {
+				WriteTooManyAttempts(w, retryAfter)
+				return
+			}
+			valid := func() (v bool) {
+				// finish must run even if the check panics, or the
+				// in-progress count for ip would never come down.
+				defer func() { basicAuthFailures.finish(ip, !v) }()
+				return s.VerifyPassword(user, pass)
+			}()
+			if !valid {
+				LogAuthFailed(r, s, "basic_auth", user, "bad_credentials")
 				w.Header().Set("WWW-Authenticate", `Basic realm="qui-sync", charset="UTF-8"`)
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 				return
