@@ -12,15 +12,15 @@ toolchain go1.27.4
 require (
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/robfig/cron/v3 v3.0.1
-	github.com/wI2L/jsondiff v0.7.1
+	github.com/wI2L/jsondiff v0.7.2
 	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
-	github.com/tidwall/gjson v1.18.0 // indirect
-	github.com/tidwall/match v1.1.1 // indirect
-	github.com/tidwall/pretty v1.2.1 // indirect
-	github.com/tidwall/sjson v1.2.5 // indirect
+	github.com/tidwall/gjson v1.20.6 // indirect
+	github.com/tidwall/match v1.2.0 // indirect
+	github.com/tidwall/pretty v1.3.1 // indirect
+	github.com/tidwall/sjson v1.2.11 // indirect
 )
 
 require (
