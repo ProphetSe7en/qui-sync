@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// Phase B tests for fingerprint.go. Cover the 5 fingerprint properties
-// from design §9.1.
+// Tests for fingerprint.go, covering the five fingerprint properties.
 
 func TestFingerprint_LeafDeterministic(t *testing.T) {
 	a := jsonObj(t, `{"field":"TAGS","operator":"EQUAL","value":"Tier1"}`)

@@ -11,8 +11,7 @@ import (
 // upstream rule. Either Effective is populated (apply succeeded — push
 // this to Qui), or Conflict is populated (apply failed — show conflict
 // UI to the user, do NOT push). Exactly one of the two is set on a
-// non-error return — enforced by the invariant check in Apply (review
-// finding C8).
+// non-error return, enforced by the invariant check in Apply.
 type ApplyResult struct {
 	Effective []byte
 	Conflict  *Conflict
@@ -87,7 +86,7 @@ func Apply(upstream []byte, c *Customization) (*ApplyResult, error) {
 		return nil, fmt.Errorf("customization is nil")
 	}
 
-	// Schema-version gate. Per spec: when upstream's schemaVersion
+	// Schema-version gate. When upstream's schemaVersion
 	// changes, we refuse to apply and require user re-capture. This
 	// is the conservative safe-by-default choice — better than
 	// silently misapplying a diff against a restructured rule.

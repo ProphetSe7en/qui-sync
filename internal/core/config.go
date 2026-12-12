@@ -327,7 +327,7 @@ func SaveConfig(path string, cfg *Config) error {
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
 	}
-	header := "# Managed by qui-sync — edits from the UI overwrite comments.\n# Hand-edits are still respected but formatting may change next UI save.\n\n"
+	header := "# Managed by qui-sync. Edits from the UI overwrite comments.\n# Hand-edits are still respected but formatting may change next UI save.\n\n"
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(header+string(data)), 0o644); err != nil {
 		return err

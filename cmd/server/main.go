@@ -24,7 +24,7 @@ import (
 	"github.com/prophetse7en/qui-sync/ui"
 )
 
-const version = "0.6.13-dev"
+const version = "0.6.14-dev"
 
 func main() {
 	var (
@@ -39,7 +39,7 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	if !cfg.IsQuiConfigured() {
-		log.Println("Qui not configured yet — open the UI and go to Settings to complete setup.")
+		log.Println("Qui not configured yet: open the UI and go to Settings to complete setup.")
 	}
 	// Reconcile .gitignore so testers upgrading from a build that
 	// only persisted the toggle (no real effect) get the actual file
@@ -134,7 +134,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	utils.SafeGo("http-listener", func() {
-		log.Printf("qui-sync server %s — listening on %s (config: %s)", version, *addr, *cfgPath)
+		log.Printf("qui-sync server %s listening on %s (config: %s)", version, *addr, *cfgPath)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}

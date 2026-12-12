@@ -1,9 +1,8 @@
 // conflict.go — conflict types surfaced by SemanticApply.
 //
 // Every op can produce zero or one OpConflict. Severity determines UI
-// behaviour (silent log / banner / modal / blocked apply). See design §5.4.
-//
-// Phase A: types only — values are populated by SemanticApply (Phase D).
+// behaviour (silent log / banner / modal / blocked apply). Values are
+// populated by SemanticApply.
 
 package customize
 
@@ -83,8 +82,9 @@ type OpConflict struct {
 // Most reasons have a fixed severity; ConflictTargetGone varies by op
 // kind (low on Remove, medium on Replace/Descend).
 //
-// Phase A: stub. Real mapping lands in Phase D alongside the apply path.
+// Not implemented yet: always returns medium. SemanticApply sets
+// severities directly.
 func severityFor(reason ConflictReason, opKind OpKind) ConflictSeverity {
-	// TODO Phase D.
+	// TODO: map reason and op kind to a severity.
 	return SeverityMedium
 }

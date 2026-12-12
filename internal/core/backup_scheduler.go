@@ -123,13 +123,13 @@ func (b *BackupScheduler) Reload() {
 			continue
 		}
 		if _, err := ParseBackupCron(expr); err != nil {
-			b.logger.Printf("schedule %q: invalid cron %q: %v — skipped", s.ID, expr, err)
+			b.logger.Printf("schedule %q: invalid cron %q (%v), skipped", s.ID, expr, err)
 			continue
 		}
 		wanted[s.ID] = expr
 	}
 
-	// Phase 1 — remove stale (deleted, disabled, or cron-changed).
+	// Step 1: remove stale entries (deleted, disabled, or cron changed).
 	for id, e := range b.entries {
 		w, present := wanted[id]
 		stillSame := present && w == e.cron
@@ -138,7 +138,7 @@ func (b *BackupScheduler) Reload() {
 			delete(b.entries, id)
 		}
 	}
-	// Phase 2 — add new/changed.
+	// Step 2: add new or changed entries.
 	for id, expr := range wanted {
 		if _, ok := b.entries[id]; ok {
 			continue
@@ -232,7 +232,7 @@ func (b *BackupScheduler) runOnce(ctx context.Context, scheduleID string) {
 			b.logger.Printf("%q: instance %d: pruned %d old snapshots (effective retention: %dd, keep %d)", sched.Name, instID, len(deleted), retDays, keepN)
 		}
 	}
-	b.logger.Printf("%q: run done — %d ok, %d failed", sched.Name, successCount, failCount)
+	b.logger.Printf("%q: run done: %d ok, %d failed", sched.Name, successCount, failCount)
 
 	// Persist last-run so the UI can show "last run 2h ago" without a
 	// folder scan. nil-safe — older constructions skip.

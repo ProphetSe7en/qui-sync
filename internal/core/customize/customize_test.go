@@ -253,8 +253,8 @@ func TestCapture_StripsSetEqualArrayReorderings_ReplaceOpCase(t *testing.T) {
 	// strip doesn't recognise — see KnownLimitations in capture.go.
 	//
 	// This test pins the case the spec calls out (trackerDomains-style
-	// noise). The harder per-element grouping is deferred to Phase 1.x
-	// polish if/when we see real-world reorderings that don't get
+	// noise). The harder per-element grouping is left for later,
+	// if and when we see real-world reorderings that don't get
 	// caught by the v1 strip.
 	upstream := `{"name":"r","conditions":{"schemaVersion":"1"},"customList":["a","b","c"]}`
 	live := `{"name":"r","conditions":{"schemaVersion":"1"},"customList":["c","b","a"]}`
@@ -456,7 +456,7 @@ func TestApply_NilCustomizationReturnsError(t *testing.T) {
 // ---- Code-review-finding regression tests ----
 
 // TestStripAutoPreserved_NestedPathsStripped is the regression test
-// for review finding C4 — pre-fix, the top-level-only match silently
+// for nested auto-preserved paths. Before the fix, the top-level-only match silently
 // let `/trackerDomains/0` slip through, and Layer 3 would then
 // wholesale-replace the array at apply time, losing the user's edit.
 func TestStripAutoPreserved_NestedPathsStripped(t *testing.T) {
@@ -472,7 +472,7 @@ func TestStripAutoPreserved_NestedPathsStripped(t *testing.T) {
 }
 
 // TestTransformsDoNotMutateCaller verifies the slice-aliasing fix
-// (review B2 + C5). Transforms used to do `out := patch[:0]` which
+// Transforms used to do `out := patch[:0]` which
 // aliased the caller's backing array; post-fix they allocate fresh
 // slices so the caller's input is preserved across the call.
 func TestTransformsDoNotMutateCaller(t *testing.T) {
@@ -492,7 +492,7 @@ func TestTransformsDoNotMutateCaller(t *testing.T) {
 }
 
 // TestExtractSchemaVersion_NumericValueNotMaskedAsOne is the regression
-// for review B3+C2. Pre-fix, `schemaVersion: 2` (numeric) Unmarshal'd
+// test for numeric schema versions. Before the fix, `schemaVersion: 2` (numeric) Unmarshal'd
 // into a string field and silently fell back to "1", masking a real
 // upstream schema bump.
 func TestExtractSchemaVersion_NumericValueNotMaskedAsOne(t *testing.T) {
@@ -512,7 +512,7 @@ func TestExtractSchemaVersion_StringFormCommonCase(t *testing.T) {
 	}
 }
 
-// TestCapture_PopulatesFragileOps covers review finding C3 — the
+// TestCapture_PopulatesFragileOps checks that the
 // FragileOps field surfaces positional ops so the UI can warn the
 // user when their customization might break under upstream restructure.
 func TestCapture_PopulatesFragileOps(t *testing.T) {
@@ -573,7 +573,7 @@ func TestHasPositionalSegment_Cases(t *testing.T) {
 // The consistency assertion lives in core's test suite and reads
 // customize.AutoPreservedFields().
 
-// ---- Noise-field normalization (Phase 1.3 smoke-test finding) ----
+// ---- Noise-field normalization ----
 
 // TestCapture_StripsServerAssignedMetadataFromDiff is the regression
 // test for the in-browser smoke-test finding where every captured
@@ -643,7 +643,7 @@ func TestStripFields_RemovesTopLevelOnly(t *testing.T) {
 	}
 }
 
-// ---- Storage identifier validation (review B2) ----
+// ---- Storage identifier validation ----
 
 func TestValidIdentifier_Cases(t *testing.T) {
 	cases := map[string]bool{

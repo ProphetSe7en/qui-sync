@@ -178,7 +178,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/sort-order", s.handleSetSortOrder)
 	mux.HandleFunc("POST /api/sort-order/reset", s.handleResetSortOrders)
 
-	// Sync (consumer-mode) — v0.2 MVP.
+	// Sync (consumer mode).
 	mux.HandleFunc("GET /api/subscriptions", s.handleListSubscriptions)
 	mux.HandleFunc("POST /api/subscriptions", s.handleAddSubscription)
 	mux.HandleFunc("PUT /api/subscriptions/{slug}", s.handleUpdateSubscription)

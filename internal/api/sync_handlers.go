@@ -115,7 +115,7 @@ func (s *Server) handleAddSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !subSlugRegex.MatchString(req.Slug) {
-		writeErr(w, 400, fmt.Errorf("invalid name %q — use lowercase letters, digits, hyphens and underscores only", req.Slug))
+		writeErr(w, 400, fmt.Errorf("invalid name %q: use lowercase letters, digits, hyphens and underscores only", req.Slug))
 		return
 	}
 	if err := core.ValidateGitURL(req.URL); err != nil {
@@ -142,7 +142,7 @@ func (s *Server) handleAddSubscription(w http.ResponseWriter, r *http.Request) {
 		auth.KeyFile = filepath.Join(keyDir, "id_ed25519")
 		// Caller is expected to have created the key via POST /api/subscriptions/generate-key.
 		if _, err := os.Stat(auth.KeyFile); err != nil {
-			writeErr(w, 400, fmt.Errorf("ssh key missing — call /api/subscriptions/generate-key first: %w", err))
+			writeErr(w, 400, fmt.Errorf("ssh key missing (call /api/subscriptions/generate-key first): %w", err))
 			return
 		}
 	case "token":
@@ -276,12 +276,12 @@ func (s *Server) handleProbeSubscription(w http.ResponseWriter, r *http.Request)
 		}
 	case "ssh_deploy_key":
 		if !subSlugRegex.MatchString(req.Slug) {
-			writeErr(w, 400, fmt.Errorf("slug required for ssh probe — generate the deploy key first"))
+			writeErr(w, 400, fmt.Errorf("slug required for ssh probe: generate the deploy key first"))
 			return
 		}
 		auth.KeyFile = filepath.Join(s.gitKeyDir(req.Slug), "id_ed25519")
 		if _, err := os.Stat(auth.KeyFile); err != nil {
-			writeErr(w, 400, fmt.Errorf("ssh key missing — generate it first via /api/subscriptions/generate-key"))
+			writeErr(w, 400, fmt.Errorf("ssh key missing: generate it first via /api/subscriptions/generate-key"))
 			return
 		}
 	default:
@@ -395,7 +395,7 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 		keyDir := s.gitKeyDir(slug)
 		auth.KeyFile = filepath.Join(keyDir, "id_ed25519")
 		if _, err := os.Stat(auth.KeyFile); err != nil {
-			writeErr(w, 400, fmt.Errorf("ssh key missing — call /api/subscriptions/generate-key first: %w", err))
+			writeErr(w, 400, fmt.Errorf("ssh key missing (call /api/subscriptions/generate-key first): %w", err))
 			return
 		}
 	case "token":
@@ -411,7 +411,7 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 				return
 			}
 		} else if _, err := os.Stat(auth.TokenFile); err != nil {
-			writeErr(w, 400, fmt.Errorf("no existing token to keep — provide a token"))
+			writeErr(w, 400, fmt.Errorf("no existing token to keep: provide a token"))
 			return
 		} else if !sameEndpoint(req.URL, existing.URL) {
 			// The stored token belongs to the old repo URL; keeping it
@@ -562,7 +562,7 @@ func (s *Server) handleGenerateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	privPath := filepath.Join(keyDir, "id_ed25519")
 	if _, err := os.Stat(privPath); err == nil {
-		writeErr(w, 409, fmt.Errorf("key already exists for slug %q — delete the subscription first to regenerate", req.Slug))
+		writeErr(w, 409, fmt.Errorf("key already exists for slug %q: delete the subscription first to regenerate", req.Slug))
 		return
 	}
 
@@ -620,7 +620,7 @@ func (s *Server) handleSetRuleAutoSync(w http.ResponseWriter, r *http.Request) {
 	cfg := s.getConfig()
 	state := s.getConsumerState()
 	if ok := state.SetRuleAutoSync(slug, req.RepoPath, req.AutoSync); !ok {
-		writeErr(w, 404, fmt.Errorf("rule %q not found in subscription %q — run Apply first", req.RepoPath, slug))
+		writeErr(w, 404, fmt.Errorf("rule %q not found in subscription %q: run Apply first", req.RepoPath, slug))
 		return
 	}
 	if err := state.Save(cfg.Paths().State); err != nil {
@@ -710,7 +710,7 @@ func (s *Server) handleSetAutoPullInterval(w http.ResponseWriter, r *http.Reques
 	}
 	valid := map[string]bool{"off": true, "5m": true, "1h": true, "6h": true, "12h": true, "24h": true}
 	if !valid[req.Interval] {
-		writeErr(w, 400, fmt.Errorf("invalid interval %q — use off, 5m, 1h, 6h, 12h, or 24h", req.Interval))
+		writeErr(w, 400, fmt.Errorf("invalid interval %q: use off, 5m, 1h, 6h, 12h, or 24h", req.Interval))
 		return
 	}
 	s.cfgWriteMu.Lock()
@@ -760,10 +760,10 @@ func validatePushToken(ctx context.Context, token string) (login string, err err
 	defer resp.Body.Close()
 
 	if resp.StatusCode == 401 {
-		return "", fmt.Errorf("GitHub rejected the token (401 Unauthorized) — it may be revoked, expired, or mistyped")
+		return "", fmt.Errorf("GitHub rejected the token (401 Unauthorized): it may be revoked, expired, or mistyped")
 	}
 	if resp.StatusCode == 403 {
-		return "", fmt.Errorf("GitHub denied the request (403) — if you use a fine-grained PAT, check that it has access to the target repository")
+		return "", fmt.Errorf("GitHub denied the request (403): if you use a fine-grained PAT, check that it has access to the target repository")
 	}
 	if resp.StatusCode >= 400 {
 		return "", fmt.Errorf("GitHub returned HTTP %d", resp.StatusCode)

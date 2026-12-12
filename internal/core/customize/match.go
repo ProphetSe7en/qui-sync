@@ -1,6 +1,6 @@
 // match.go — pair-up algorithm between two condition arrays.
 //
-// The two-pass matcher (design §5.1) is the heart of the semantic-diff
+// The two-pass matcher is the heart of the semantic-diff
 // model: it pairs elements by content fingerprint, not by array index,
 // so maintainer reorderings don't show up as diffs.
 //
@@ -364,8 +364,7 @@ func bucketSubset(arr []any, indices []int, fpFunc func(any) Fingerprint) map[Fi
 // each fingerprint, in index-order. Returns the resulting pairs
 // SORTED by UpIdx ascending — Go map iteration is non-deterministic,
 // so without this sort `diffArray` would emit Descend/Replace ops in
-// random order across runs and produce spurious on-disk JSON churn
-// (C2 in code review).
+// random order across runs and produce spurious on-disk JSON churn.
 func pairBuckets(up, lv map[Fingerprint][]int) []Pair {
 	var pairs []Pair
 	for fp, upIdxs := range up {

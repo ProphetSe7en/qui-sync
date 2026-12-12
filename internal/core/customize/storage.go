@@ -53,7 +53,6 @@ type Customization struct {
 	// to-end + scalar replace). Populated by Capture; the UI uses it
 	// to warn "this customization contains N positional edits — it
 	// may need re-capture if upstream restructures this rule."
-	// Per spec "Robustness by operation type" matrix. Review C3.
 	FragileOps []string `json:"fragile_ops,omitempty"`
 }
 

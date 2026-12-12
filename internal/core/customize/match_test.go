@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Phase B tests for match.go. Cover the 8 match cases from design §9.2:
+// Tests for match.go, covering eight match cases:
 // disjoint, identical, add-at-start, add-at-end, add-in-middle,
 // duplicate fingerprints, one-removed, mixed shuffle.
 
@@ -312,5 +312,5 @@ func jsonArr(t *testing.T, s string) []any {
 }
 
 // assertSorted is unused but kept here as a hook for property tests
-// (Phase D will need it when verifying conflict ordering).
+// (for example when verifying conflict ordering).
 var _ = sort.IntsAreSorted

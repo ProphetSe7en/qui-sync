@@ -130,7 +130,7 @@ func (c *QuiClient) CreateAutomation(ctx context.Context, instanceID int, payloa
 		ID int `json:"id"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return 0, fmt.Errorf("decode create response: %w — %s", err, truncate(body, 200))
+		return 0, fmt.Errorf("decode create response: %w: %s", err, truncate(body, 200))
 	}
 	if resp.ID == 0 {
 		return 0, fmt.Errorf("unexpected create response: %s", truncate(body, 200))
@@ -147,7 +147,7 @@ func (c *QuiClient) UpdateAutomation(ctx context.Context, instanceID, ruleID int
 	return err
 }
 
-// DeleteAutomation removes a rule from Qui. Used by orphan-delete in v0.3;
+// DeleteAutomation removes a rule from Qui. Not called yet;
 // kept here so the API surface is complete.
 func (c *QuiClient) DeleteAutomation(ctx context.Context, instanceID, ruleID int) error {
 	u := fmt.Sprintf("%s/api/instances/%d/automations/%d", c.baseURL, instanceID, ruleID)
@@ -252,7 +252,7 @@ func (c *QuiClient) Ping(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("qui auth failed (HTTP %d) — check api_key", resp.StatusCode)
+		return fmt.Errorf("qui auth failed (HTTP %d): check api_key", resp.StatusCode)
 	}
 	return nil
 }
@@ -282,7 +282,7 @@ func (c *QuiClient) do(ctx context.Context, method, rawURL string, body io.Reade
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("%s %s: HTTP %d — %s", method, rawURL, resp.StatusCode, truncate(data, 300))
+		return nil, fmt.Errorf("%s %s: HTTP %d: %s", method, rawURL, resp.StatusCode, truncate(data, 300))
 	}
 	return data, nil
 }

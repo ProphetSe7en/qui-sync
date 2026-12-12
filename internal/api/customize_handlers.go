@@ -127,7 +127,7 @@ func (s *Server) handleCaptureCustomization(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if ruleSlug == "" {
-		writeErr(w, 422, fmt.Errorf("upstream rule has no _slug — cannot key customization storage"))
+		writeErr(w, 422, fmt.Errorf("upstream rule has no _slug: cannot key customization storage"))
 		return
 	}
 
@@ -216,9 +216,8 @@ func (s *Server) keepLiveAsBaseline(sub, repoPath string, live []byte, customize
 // changes yet — the customization file appears only when the user
 // runs /capture.
 //
-// Toggle OFF: per spec Q9 ("Toggle OFF deletes customization"), the
-// stored customization (if any) is deleted as a side effect. State
-// flag goes false. Next ApplySync applies clean upstream (Layer 3
+// Toggle OFF: the stored customization (if any) is deleted as a side
+// effect and the state flag goes false. Next ApplySync applies clean upstream (Layer 3
 // still preserves auto-managed fields, as today).
 //
 // This is keyed by (sub, repo_path) to match the existing
@@ -249,7 +248,7 @@ func (s *Server) handleSetRuleCustomizing(w http.ResponseWriter, r *http.Request
 	// to 404 on.
 	snap := state.SubscriptionSnapshot(sub)
 	if snap == nil || snap.Rules[req.RepoPath] == nil {
-		writeErr(w, 404, fmt.Errorf("rule %q not found in subscription %q — run Apply first", req.RepoPath, sub))
+		writeErr(w, 404, fmt.Errorf("rule %q not found in subscription %q: run Apply first", req.RepoPath, sub))
 		return
 	}
 
@@ -267,7 +266,7 @@ func (s *Server) handleSetRuleCustomizing(w http.ResponseWriter, r *http.Request
 			// no _slug field). State-only toggle is still safe — the
 			// next /capture or /reset will sort the storage side.
 			// Don't fail the toggle; log via response.
-			log.Printf("customize toggle: skipping cascade for %s/%s — upstream slug not resolvable", sub, req.RepoPath)
+			log.Printf("customize toggle: skipping cascade for %s/%s: upstream slug not resolvable", sub, req.RepoPath)
 		} else {
 			if err := customize.DeleteV2(cfg.Paths().State, sub, ruleSlug); err != nil {
 				if errors.Is(err, customize.ErrInvalidIdentifier) {
@@ -288,7 +287,7 @@ func (s *Server) handleSetRuleCustomizing(w http.ResponseWriter, r *http.Request
 
 	// Cascade succeeded (or was unnecessary) — flip the state flag.
 	if ok := state.SetRuleCustomizing(sub, req.RepoPath, req.Customizing); !ok {
-		writeErr(w, 404, fmt.Errorf("rule %q vanished from state between checks — race with another writer?", req.RepoPath))
+		writeErr(w, 404, fmt.Errorf("rule %q vanished from state between checks: race with another writer?", req.RepoPath))
 		return
 	}
 	if err := state.Save(cfg.Paths().State); err != nil {
@@ -355,11 +354,11 @@ func (s *Server) handleGetCustomizationDiff(w http.ResponseWriter, r *http.Reque
 	c, err := customize.LoadV2(cfg.Paths().State, sub, slug)
 	if err != nil {
 		// Differentiate user-input bugs (invalid identifier) from
-		// data-integrity issues (v0.5 holdover that Phase F hasn't
-		// archived yet, corrupt file, etc.). Both still block the
+		// data-integrity issues (an old-format file, a corrupt file,
+		// etc.). Both still block the
 		// regular load-and-render path, but the unsupported-version
 		// case should route to the conflict UI's "Recreate or Drop"
-		// affordance (which Phase E.3 will wire to a richer banner).
+		// affordance.
 		if errors.Is(err, customize.ErrInvalidIdentifier) {
 			writeErr(w, 400, err)
 			return

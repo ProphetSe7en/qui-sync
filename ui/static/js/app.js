@@ -362,7 +362,7 @@ function quiSyncApp() {
       this.categoryDraft = '';
       if (newCat === '' || newCat === oldCat) return;
       if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(newCat)) {
-        this.toast('error', 'Invalid folder name — lowercase letters, digits, - and _ only');
+        this.toast('error', 'Invalid folder name. Use lowercase letters, digits, - and _ only.');
         return;
       }
       try {
@@ -619,7 +619,7 @@ function quiSyncApp() {
           }),
         });
         this.quiTestResult = 'ok';
-        this.toast('info', 'Connected to Qui — ' + data.length + ' instance' + (data.length === 1 ? '' : 's') + ' found.');
+        this.toast('info', 'Connected to Qui: ' + data.length + ' instance' + (data.length === 1 ? '' : 's') + ' found.');
       } catch (e) {
         this.quiTestResult = 'fail';
         this.quiTestError = '● ' + e.message;
@@ -747,7 +747,7 @@ function quiSyncApp() {
       const expr = (this.scheduleModal.draft.cron || '').trim();
       const enabled = this.scheduleModal.draft.enabled;
       if (!expr) {
-        this.scheduleModal.cronHuman = enabled ? 'Cron is required when enabled.' : 'No cron set — schedule paused.';
+        this.scheduleModal.cronHuman = enabled ? 'Cron is required when enabled.' : 'No cron set, so the schedule is paused.';
         this.scheduleModal.cronInvalid = enabled;
         return;
       }
@@ -814,7 +814,7 @@ function quiSyncApp() {
     async deleteSchedule(sched) {
       const ok = await this.confirm({
         title: 'Delete schedule?',
-        body: `This removes "${sched.name}" from the schedule list. Existing backup files on disk are kept — only the schedule itself disappears.`,
+        body: `This removes "${sched.name}" from the schedule list. Existing backup files on disk are kept. Only the schedule itself disappears.`,
         confirmLabel: 'Delete',
         cancelLabel: 'Cancel',
       });
@@ -847,10 +847,10 @@ function quiSyncApp() {
         // for one release; fix is just to consume body directly.
         const body = await this.apiFetch(`/api/backup/schedules/${encodeURIComponent(sched.id)}/run`, { method: 'POST' });
         if (body && body.failed > 0) {
-          this.toast('error', `Run done — ${body.ok} ok, ${body.failed} failed`);
+          this.toast('error', `Run done: ${body.ok} ok, ${body.failed} failed`);
         } else {
           const ok = (body && body.ok) || 0;
-          this.toast('info', `Run done — ${ok} instance${ok === 1 ? '' : 's'} backed up`);
+          this.toast('info', `Run done: ${ok} instance${ok === 1 ? '' : 's'} backed up`);
         }
         await this.loadBackups();
         await this.loadSchedules();
@@ -1405,7 +1405,7 @@ function quiSyncApp() {
         // malformed (e.g. user typed only punctuation). UI hints at
         // this via the live preview going blank, but a stricter
         // backstop here keeps a broken POST out of the backend.
-        this.toast('error', 'Name produces an empty identifier — type at least one letter or digit.');
+        this.toast('error', 'Name produces an empty identifier. Type at least one letter or digit.');
         return;
       }
 
@@ -1427,7 +1427,7 @@ function quiSyncApp() {
         return;
       }
 
-      // Phase 1 — SSH mode, no key generated yet: create the key, show
+      // Step 1, SSH mode with no key generated yet: create the key, show
       // it inline, and wait for the user to paste it into GitHub before
       // they click Add again.
       if (d.auth_mode === 'ssh_deploy_key' && !this.addSubSSHKey) {
@@ -1437,14 +1437,14 @@ function quiSyncApp() {
             body: JSON.stringify({ slug: d.slug }),
           });
           this.addSubSSHKey = r.public;
-          this.toast('info', 'Deploy key generated — paste into GitHub, then click Add.');
+          this.toast('info', 'Deploy key generated. Paste it into GitHub, then click Add.');
         } catch (e) {
           this.toast('error', 'Key generation failed: ' + e.message);
         }
         return;
       }
 
-      // Phase 2 — actually register the subscription.
+      // Step 2: actually register the subscription.
       try {
         await this.apiFetch('/api/subscriptions', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1464,7 +1464,7 @@ function quiSyncApp() {
         await navigator.clipboard.writeText(this.addSubSSHKey);
         this.toast('info', 'Public key copied.');
       } catch (e) {
-        this.toast('error', 'Clipboard unavailable — select manually.');
+        this.toast('error', 'Clipboard unavailable. Select the text manually.');
       }
     },
 
@@ -1490,7 +1490,7 @@ function quiSyncApp() {
       try {
         const r = await this.apiFetch('/api/subscriptions/' + slug + '/pull', { method: 'POST' });
         await this.loadSubscriptions();
-        this.toast('info', 'Pulled ' + slug + ' — HEAD ' + (r.sha || '').slice(0,7));
+        this.toast('info', 'Pulled ' + slug + ' (HEAD ' + (r.sha || '').slice(0,7) + ')');
       } catch (e) {
         this.toast('error', 'Pull failed: ' + e.message);
       }
@@ -1610,8 +1610,7 @@ function quiSyncApp() {
 
     // toggleCustomizing flips the per-rule Customize flag. ON enables
     // Detect-changes + Open-in-Qui affordances. OFF cascades to
-    // deleting any stored customization (handled server-side per
-    // spec Q9 — "Toggle OFF deletes customization").
+    // deleting any stored customization (handled server-side).
     //
     // Like toggleAutoSync, this requires the rule to be in state
     // already (from_state). New rules can't customize before they've
@@ -1627,7 +1626,7 @@ function quiSyncApp() {
       if (!customizing && rule.has_customization) {
         const ok = await this.confirm({
           title: 'Turn off Customize?',
-          body: 'This will DELETE your stored customization for "' + rule.name + '" and revert this rule to clean upstream on the next sync. Your edits in Qui aren\'t touched — only qui-sync\'s stored diff is removed. Re-enable Customize and click Detect changes to capture again.',
+          body: 'This will DELETE your stored customization for "' + rule.name + '" and revert this rule to clean upstream on the next sync. Your edits in Qui aren\'t touched. Only qui-sync\'s stored diff is removed. Re-enable Customize and click Detect changes to capture again.',
           confirmLabel: 'Delete customization',
           cancelLabel: 'Keep it',
         });
@@ -1834,7 +1833,7 @@ function quiSyncApp() {
         const list = this.needsReviewBySub[m.slug] || [];
         this.needsReviewBySub[m.slug] = list.filter(r => r.repo_path !== m.rule.repo_path);
         this.closeConflictModal();
-        this.toast('info', 'Customization dropped — next sync will apply clean upstream.');
+        this.toast('info', 'Customization dropped. The next sync applies clean upstream.');
       } catch (e) {
         this.toast('error', 'Drop customization: ' + e.message);
       } finally {
@@ -1893,7 +1892,7 @@ function quiSyncApp() {
       try {
         await this.loadQuiRulesFor(instID);
       } catch (e) {
-        this.toast('error', 'Match by name: failed to load Qui rules — ' + e.message);
+        this.toast('error', 'Match by name: failed to load Qui rules: ' + e.message);
         return;
       }
       const cache = this.quiRulesCache[instID] || [];
@@ -1963,7 +1962,7 @@ function quiSyncApp() {
           .filter(r => r.action !== 'update_existing' || !r.qui_rule_id)
           .map(r => r.name || '');
         const quiNames = cache.map(qr => qr.name || '');
-        console.group('qui-sync Match-by-name: no matches — diagnostic');
+        console.group('qui-sync Match-by-name: no matches (diagnostic)');
         console.log('Repo rules (unmatched), normalised:');
         for (const n of repoNames) console.log('  ', JSON.stringify(n.trim().toLowerCase()), '   raw:', JSON.stringify(n));
         console.log('Qui rules in instance #' + instID + ', normalised:');
@@ -1979,7 +1978,7 @@ function quiSyncApp() {
           console.warn('Possible near-matches (one contains the other):', sharedHints);
         }
         console.groupEnd();
-        this.toast('info', 'No matches found — names differ between repo and Qui (' +
+        this.toast('info', 'No matches found. Names differ between repo and Qui (' +
           plan.rules.length + ' repo, ' + cache.length + ' Qui). Open the browser developer console for a side-by-side comparison if you want to investigate.', 12000);
       }
     },
@@ -2351,7 +2350,7 @@ function quiSyncApp() {
           const firstName = firstR.name || firstR.repo_path || 'rule';
           const moreR = nR > 1 ? ' (+' + (nR - 1) + ' more)' : '';
           this.toast('error',
-            'Customization conflict on ' + firstName + moreR + ' — click "Resolve…" on the affected rule to handle.',
+            'Customization conflict on ' + firstName + moreR + '. Click "Resolve…" on the affected rule to handle it.',
             20000);
         }
         if (nF > 0) {
@@ -2363,12 +2362,12 @@ function quiSyncApp() {
           console.warn('qui-sync apply failures:', result.failed);
           const first = result.failed[0] || {};
           const firstDetail = (first.name || first.repo_path || 'rule') + ': ' + (first.error || 'unknown error');
-          const more = nF > 1 ? ' (+' + (nF - 1) + ' more — see browser console)' : '';
+          const more = nF > 1 ? ' (+' + (nF - 1) + ' more, see browser console)' : '';
           // Longer TTL (20s) so the user has time to read the actual
           // error reason before it disappears. Default toast TTL of
           // 6s is not enough for multi-line apply failures.
           this.toast('error',
-            'Applied with errors: ' + nC + ' created, ' + nU + ' updated, ' + nF + ' failed — ' + firstDetail + more,
+            'Applied with errors: ' + nC + ' created, ' + nU + ' updated, ' + nF + ' failed: ' + firstDetail + more,
             20000);
         } else {
           this.toast('info', 'Applied: ' + nC + ' created, ' + nU + ' updated');
@@ -2407,7 +2406,7 @@ function quiSyncApp() {
         if (nF > 0) {
           const first = result.failed[0] || {};
           this.toast('error',
-            'Deactivate failed: ' + ((first.name || first.repo_path) + ' — ' + (first.error || 'unknown')),
+            'Deactivate failed: ' + ((first.name || first.repo_path) + ': ' + (first.error || 'unknown')),
             12000);
         } else if (nD > 0) {
           // Distinguish the two outcomes the same endpoint produces:
@@ -2437,7 +2436,7 @@ function quiSyncApp() {
         title: 'Remove instance?',
         body: 'Remove Qui instance #' + inst.qui_instance_id +
               ' (folder: ' + inst.category + ') from config? ' +
-              'The folder and existing rules stay on disk — re-add to resume, or delete manually.',
+              'The folder and existing rules stay on disk. Re-add to resume, or delete manually.',
         confirmLabel: 'Remove',
       });
       if (!ok) return;
@@ -2705,7 +2704,7 @@ function quiSyncApp() {
     async deleteRepoConfig() {
       const ok = await this.confirm({
         title: 'Disconnect repository?',
-        body: 'Removes the GitHub link + saved token. Your local exports and git history stay intact — re-add the URL to reconnect later.',
+        body: 'Removes the GitHub link + saved token. Your local exports and git history stay intact. Re-add the URL to reconnect later.',
         confirmLabel: 'Disconnect',
       });
       if (!ok) return;

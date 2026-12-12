@@ -5,15 +5,15 @@ import (
 	"testing"
 )
 
-// Integration tests R1-R4 from design §9.3. These exercise SemanticDiff
-// against realistic Qui-rule shapes. R5/R6 are apply-side; tested in
-// semantic_apply_test.go (Phase D).
+// Integration tests that exercise SemanticDiff against realistic
+// Qui-rule shapes. Apply-side conflict cases are in
+// semantic_apply_test.go.
 
-// R1 — tester's reproducer. User inserts TAGS NOT_EQUAL upload at the
+// Tester's reproducer. User inserts TAGS NOT_EQUAL upload at the
 // START of conditions. With v0.5 (JSON Patch) this exploded into 12
 // replace ops. SemanticDiff must produce exactly 1 add op with
 // Position=start, no replaces.
-func TestSemanticDiff_R1_AddAtStart_TesterCase(t *testing.T) {
+func TestSemanticDiff_AddAtStart_TesterCase(t *testing.T) {
 	upstream := jsonObj(t, `{
 		"name": "Delete: noHL Tier 1",
 		"conditions": {
@@ -46,34 +46,34 @@ func TestSemanticDiff_R1_AddAtStart_TesterCase(t *testing.T) {
 
 	ops := SemanticDiff(upstream, live)
 	if len(ops) != 1 {
-		t.Fatalf("R1: expected 1 op (add at start), got %d:\n%s", len(ops), formatOps(ops))
+		t.Fatalf("add at start: expected 1 op (add at start), got %d:\n%s", len(ops), formatOps(ops))
 	}
 	op := ops[0]
 	if op.Kind != OpAdd {
-		t.Fatalf("R1: expected OpAdd, got %s", op.Kind)
+		t.Fatalf("add at start: expected OpAdd, got %s", op.Kind)
 	}
 	if op.Position == nil || op.Position.Kind != "start" {
-		t.Fatalf("R1: expected Position.Kind='start', got %+v", op.Position)
+		t.Fatalf("add at start: expected Position.Kind='start', got %+v", op.Position)
 	}
 	if !op.Position.FallbackEnd {
-		t.Fatalf("R1: expected FallbackEnd=true at capture time")
+		t.Fatalf("add at start: expected FallbackEnd=true at capture time")
 	}
 	// Path should reach the innermost conditions array.
 	wantPath := []string{"conditions", "delete", "condition", "conditions"}
 	if !equalStringSlice(op.Path, wantPath) {
-		t.Fatalf("R1: path mismatch — got %v want %v", op.Path, wantPath)
+		t.Fatalf("add at start: path mismatch, got %v want %v", op.Path, wantPath)
 	}
 	// Value should be the new leaf.
 	if !matchesLeaf(op.Value, "TAGS", "NOT_EQUAL", "upload") {
-		t.Fatalf("R1: added value is not the TAGS-upload leaf: %+v", op.Value)
+		t.Fatalf("add at start: added value is not the TAGS-upload leaf: %+v", op.Value)
 	}
 }
 
-// R2 — user modified one leaf's value. Maintainer modified another
+// User modified one leaf's value. Maintainer modified another
 // unrelated leaf separately (we test the capture side here — apply-side
-// "both survive" is in Phase D). SemanticDiff against current upstream
+// "both survive" is in semantic_apply_test.go). SemanticDiff against current upstream
 // must produce exactly 1 Replace op (user's), with the OLD upstream fp.
-func TestSemanticDiff_R2_ValueModification(t *testing.T) {
+func TestSemanticDiff_ValueModification(t *testing.T) {
 	// At capture time, upstream still has the original leaf values.
 	// User has changed COMPLETION_ON from 1836000 → 1843200 in their Qui.
 	upstream := jsonObj(t, `{
@@ -89,17 +89,17 @@ func TestSemanticDiff_R2_ValueModification(t *testing.T) {
 
 	ops := SemanticDiff(upstream, live)
 	if len(ops) != 1 {
-		t.Fatalf("R2: expected exactly 1 Replace op, got %d:\n%s", len(ops), formatOps(ops))
+		t.Fatalf("value change: expected exactly 1 Replace op, got %d:\n%s", len(ops), formatOps(ops))
 	}
 	op := ops[0]
 	if op.Kind != OpReplace {
-		t.Fatalf("R2: expected OpReplace, got %s", op.Kind)
+		t.Fatalf("value change: expected OpReplace, got %s", op.Kind)
 	}
 	if op.Field != "value" {
-		t.Fatalf("R2: expected Field='value', got %q", op.Field)
+		t.Fatalf("value change: expected Field='value', got %q", op.Field)
 	}
 	if op.Value != "1843200" {
-		t.Fatalf("R2: expected Value='1843200', got %v", op.Value)
+		t.Fatalf("value change: expected Value='1843200', got %v", op.Value)
 	}
 	// Match.Fingerprint must be the OLD (upstream-side) fp — that's the
 	// implicit compare-and-swap for value_drifted detection in apply.
@@ -110,14 +110,14 @@ func TestSemanticDiff_R2_ValueModification(t *testing.T) {
 		if op.Match != nil {
 			got = string(op.Match.Fingerprint)
 		}
-		t.Fatalf("R2: expected Match.Fingerprint=%s (old upstream fp), got %s", wantFp, got)
+		t.Fatalf("value change: expected Match.Fingerprint=%s (old upstream fp), got %s", wantFp, got)
 	}
 }
 
-// R3 — user removed a leaf from a conditions list. SemanticDiff must
+// User removed a leaf from a conditions list. SemanticDiff must
 // emit a Remove op with Match.Fingerprint = the removed element's fp.
-// (Apply-side conflict-on-rematch is Phase D.)
-func TestSemanticDiff_R3_UserRemovesLeaf(t *testing.T) {
+// (Apply-side conflict-on-rematch is in semantic_apply_test.go.)
+func TestSemanticDiff_UserRemovesLeaf(t *testing.T) {
 	upstream := jsonObj(t, `{
 		"conditions": [
 			{"field":"TAGS","operator":"EQUAL","value":"A"},
@@ -131,30 +131,30 @@ func TestSemanticDiff_R3_UserRemovesLeaf(t *testing.T) {
 
 	ops := SemanticDiff(upstream, live)
 	if len(ops) != 1 {
-		t.Fatalf("R3: expected 1 Remove, got %d:\n%s", len(ops), formatOps(ops))
+		t.Fatalf("remove leaf: expected 1 Remove, got %d:\n%s", len(ops), formatOps(ops))
 	}
 	op := ops[0]
 	if op.Kind != OpRemove {
-		t.Fatalf("R3: expected OpRemove, got %s", op.Kind)
+		t.Fatalf("remove leaf: expected OpRemove, got %s", op.Kind)
 	}
 	removedLeaf := jsonObj(t, `{"field":"TAGS","operator":"EQUAL","value":"B"}`)
 	wantFp := Compute(removedLeaf)
 	if op.Match == nil || op.Match.Fingerprint != wantFp {
-		t.Fatalf("R3: Remove must reference the removed leaf's fp (%s), got %+v", wantFp, op.Match)
+		t.Fatalf("remove leaf: Remove must reference the removed leaf's fp (%s), got %+v", wantFp, op.Match)
 	}
 }
 
-// R4 — Maintainer reordered the array (3 leaves shuffled). User has
+// Maintainer reordered the array (3 leaves shuffled). User has
 // no customize change. SemanticDiff(upstream-old, live-which-equals-old)
 // produces zero ops — that's the baseline.
 //
-// The real R4 in design §9.3 talks about apply-time stability against
+// Apply-time stability against
 // upstream reorder. We test the CAPTURE-side here: maintainer-shuffle
 // with NO user change → 0 ops, because identity pairs all match across
 // reorder (group fingerprint is stable under child reorder, but for
 // arrays of LEAVES, identity match groups them by fp regardless of
 // position).
-func TestSemanticDiff_R4_MaintainerReorder_NoUserChange(t *testing.T) {
+func TestSemanticDiff_MaintainerReorder_NoUserChange(t *testing.T) {
 	upstream := jsonObj(t, `{
 		"conditions": [
 			{"field":"TAGS","operator":"EQUAL","value":"A"},
@@ -171,7 +171,7 @@ func TestSemanticDiff_R4_MaintainerReorder_NoUserChange(t *testing.T) {
 
 	ops := SemanticDiff(upstream, live)
 	if len(ops) != 0 {
-		t.Fatalf("R4 baseline: identical inputs must produce 0 ops, got %d:\n%s", len(ops), formatOps(ops))
+		t.Fatalf("reorder baseline: identical inputs must produce 0 ops, got %d:\n%s", len(ops), formatOps(ops))
 	}
 
 	// Now the more interesting variant: maintainer reorders, user has
@@ -191,10 +191,10 @@ func TestSemanticDiff_R4_MaintainerReorder_NoUserChange(t *testing.T) {
 	}`)
 	ops2 := SemanticDiff(upstreamReordered, liveOfReorderWithUserChange)
 	if len(ops2) != 1 {
-		t.Fatalf("R4 with user-modification: expected exactly 1 Replace, got %d:\n%s", len(ops2), formatOps(ops2))
+		t.Fatalf("reorder with user change: expected exactly 1 Replace, got %d:\n%s", len(ops2), formatOps(ops2))
 	}
 	if ops2[0].Kind != OpReplace || ops2[0].Field != "value" {
-		t.Fatalf("R4: expected Replace on field=value, got Kind=%s Field=%q", ops2[0].Kind, ops2[0].Field)
+		t.Fatalf("reorder: expected Replace on field=value, got Kind=%s Field=%q", ops2[0].Kind, ops2[0].Field)
 	}
 }
 

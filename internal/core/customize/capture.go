@@ -201,7 +201,7 @@ func Capture(upstream, live []byte, capturedFrom CapturedFrom, notes string, opt
 	// auto-preserved fields, so transformed apply won't reproduce
 	// live exactly — only the customize-relevant subset). But the
 	// transformed patch must remain a valid, applicable patch, or
-	// we have a transform bug. Review finding B1.
+	// we have a transform bug.
 	if err := transformedPatchApplies(upstream, patchJSON); err != nil {
 		return nil, fmt.Errorf("post-transform validate: %w", err)
 	}
@@ -287,11 +287,11 @@ var ErrNoChanges = fmt.Errorf("no semantic changes between upstream and live")
 // Pre-fix this was top-level only, which silently let a "change a
 // single element of trackerDomains" customization slip through; Layer 3
 // would then wholesale-replace the array at apply time and lose the
-// user's edit. See code-review finding C4.
+// user's edit.
 //
 // Allocates a fresh slice — never mutates the caller's input. The
 // previous `patch[:0]` form aliased the caller's backing array and
-// corrupted later validation passes (review finding B2).
+// corrupted later validation passes.
 func stripAutoPreserved(patch jsondiff.Patch) jsondiff.Patch {
 	prefixes := make([]string, 0, len(autoPreservedFields)*2)
 	for _, f := range autoPreservedFields {
@@ -336,7 +336,7 @@ func isAutoPreservedPath(path string, rootPaths []string) bool {
 // Allocates a fresh slice — never mutates the caller's input. The
 // previous in-place form was harmless today (last transform in the
 // pipeline) but would surface as a bug if transform ordering ever
-// changed. See review finding C5.
+// changed.
 func rewriteAppendsToTrailingMarker(patch jsondiff.Patch, upstream []byte) jsondiff.Patch {
 	out := make(jsondiff.Patch, len(patch))
 	copy(out, patch)
@@ -376,8 +376,8 @@ func rewriteAppendsToTrailingMarker(patch jsondiff.Patch, upstream []byte) jsond
 // bites in production. Worth revisiting if users report
 // reordering noise on non-preserved arrays.
 //
-// Allocates a fresh slice — never mutates the caller's input (review
-// finding B2 — same class as stripAutoPreserved).
+// Allocates a fresh slice and never mutates the caller's input, like
+// stripAutoPreserved.
 func stripSetEqualArrayReorderings(patch jsondiff.Patch, upstream, live []byte) jsondiff.Patch {
 	if len(patch) == 0 {
 		return patch
@@ -413,7 +413,7 @@ func stripSetEqualArrayReorderings(patch jsondiff.Patch, upstream, live []byte) 
 // drops ops touching auto-preserved fields so it CAN'T reproduce live
 // exactly, but if it doesn't apply at all, transforms have corrupted
 // the patch and we must refuse to persist. Belt-and-braces against
-// future transform bugs (review finding B1).
+// future transform bugs.
 func transformedPatchApplies(upstream, patchJSON []byte) error {
 	decoded, err := jsonpatch.DecodePatch(patchJSON)
 	if err != nil {
@@ -493,7 +493,7 @@ func stripFields(data []byte, fields []string) ([]byte, error) {
 // against schema-version bumps where Qui might emit "2" as a number
 // instead of a string. Previously typed as `string`, which would
 // silently swallow a numeric value and report "1" — masking a real
-// schema bump (review finding B3+C2). Now: numeric, boolean, and
+// schema bump. Now: numeric, boolean, and
 // object values all produce a non-"1" sentinel that flows through to
 // Apply's schemaVersion comparison and triggers a conflict on drift.
 func extractSchemaVersion(upstream []byte) string {

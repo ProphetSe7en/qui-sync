@@ -3,11 +3,7 @@
 // This file defines the on-disk and in-memory representation of customize
 // operations. v2 replaces v0.5's RFC 6902 JSON Patch with a semantic-diff
 // model that matches array elements by content-derived fingerprint rather
-// than by integer index. See docs/customize-v2-design.md §4 for the design.
-//
-// All five Phase A scaffolding files (ops.go, fingerprint.go, match.go,
-// conflict.go, migrate.go) compile against types only — no logic.
-// Implementation lands in Phases B-F.
+// than by integer index.
 
 package customize
 
@@ -90,7 +86,7 @@ type Position struct {
 
 // MatchSpec identifies an element within an array by its content
 // fingerprint. Duplicate fingerprints within the same array are handled by
-// closest-in-order pairing at apply time — see design §5.1 / Q4.
+// closest-in-order pairing at apply time.
 type MatchSpec struct {
 	// Fingerprint is the FULL content fingerprint of the upstream-at-
 	// capture-time element. Apply uses this for implicit compare-and-
@@ -98,7 +94,7 @@ type MatchSpec struct {
 	// is unchanged and apply proceeds.
 	Fingerprint Fingerprint `json:"fingerprint"`
 
-	// Partial (B3 fix from code review) is the leaf's PARTIAL
+	// Partial is the leaf's PARTIAL
 	// fingerprint at capture — same field+operator+negate, ignoring
 	// value. When the full Fingerprint lookup misses at apply time
 	// (because upstream-now has a different value at that field),
@@ -128,10 +124,10 @@ type MatchSpec struct {
 
 // CustomizationV2 is the on-disk form of a (sub, slug) rule's user
 // customizations in the v0.6+ format. v0.5 used a different on-disk
-// shape (see Customization in storage.go) — Phase F migration archives
-// those rather than converting.
+// shape (see Customization in storage.go); migration is meant to
+// archive those rather than convert them.
 //
-// In Phase C, when v0.5 capture/apply code is replaced, the existing
+// When the v0.5 capture/apply code is replaced, the existing
 // Customization type in storage.go is either renamed to CustomizationV1
 // (kept for the brief migration window) or fully removed. Until then,
 // new code uses CustomizationV2 to avoid colliding with the live v0.5

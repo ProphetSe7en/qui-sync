@@ -12,8 +12,8 @@
 //     {"schemaVersion": "2", "ruleSchemaVersion": "1",
 //      "ops": [<Op>, ...], ...}
 //
-// Phase F's MaybeMigrate moves any v0.5 file out of the customizations
-// tree on first boot; after that, only v2 files live there.
+// Old-format (v0.5) files are not read here; MaybeMigrate in migrate.go
+// is meant to archive them but is not implemented yet.
 
 package customize
 
@@ -43,7 +43,7 @@ func SaveV2(stateDir, sub, slug string, c *CustomizationV2) error {
 		return fmt.Errorf("customization is nil")
 	}
 
-	// B4 fix: ALWAYS stamp the canonical schema version. A caller
+	// ALWAYS stamp the canonical schema version. A caller
 	// passing a wrong/stale value would otherwise persist a file
 	// LoadV2 then rejects — silent data-loss until someone opens
 	// the file. Forced-overwrite makes "what's on disk" predictable.
@@ -52,7 +52,7 @@ func SaveV2(stateDir, sub, slug string, c *CustomizationV2) error {
 		c.CapturedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 
-	// B5 fix: serialise concurrent writes for the same (sub, slug).
+	// Serialise concurrent writes for the same (sub, slug).
 	// Without this, handlers doing Load → mutate → Save could race
 	// and lose updates. Same lock the v0.5 Save uses (locks.go).
 	mu := SaveLockFor(sub, slug)
@@ -149,8 +149,8 @@ func DeleteV2(stateDir, sub, slug string) error {
 }
 
 // ListV2ForSubscription returns the slug list of all v2 customizations
-// in the given subscription. Files that are NOT v2 (v0.5 holdovers
-// that Phase F migration hasn't archived yet, or future formats) are
+// in the given subscription. Files that are NOT v2 (old v0.5
+// files, or future formats) are
 // silently skipped — the caller is interested in "what's customized
 // today", not "what files exist".
 //
@@ -201,9 +201,8 @@ func ListV2ForSubscription(stateDir, sub string) ([]string, error) {
 }
 
 // ErrUnsupportedV2Version signals that LoadV2 was given a file in a
-// format other than schemaVersion="2" (typically a v0.5 holdover that
-// Phase F hasn't archived yet, OR a forward-incompatible future
-// format). Callers can either: (a) skip the file (current sync flow,
+// format other than schemaVersion="2" (typically an old v0.5 file, OR a
+// forward-incompatible future format). Callers can either: (a) skip the file (current sync flow,
 // "no customize" semantics), (b) route to migration UI, or (c) fail
 // hard if the file is required.
 //

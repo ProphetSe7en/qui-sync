@@ -1,11 +1,12 @@
 // migrate.go — one-time v0.5 → v0.6 customize-format migration.
 //
-// Strategy (per design §6, Q3 decision): archive v0.5 files and ask the
+// Strategy: archive v0.5 files and ask the
 // user to recreate. No automated conversion — v0.5 patches are themselves
 // buggy (positional ops destabilised by maintainer reorgs); auto-converting
 // would faithfully preserve the bug in v0.6 format.
 //
-// Phase A: types + signatures only. Implementation lands in Phase F.
+// Not implemented yet: only the types and signatures exist, and
+// MaybeMigrate is a no-op.
 
 package customize
 
@@ -56,13 +57,13 @@ type MigrationResult struct {
 // runtime, where they'll fail to load and be treated as not-found
 // (graceful degradation).
 func MaybeMigrate(customizeRoot, archiveRoot, stateDir string) (*MigrationResult, error) {
-	// TODO Phase F — small (<60 line) implementation.
+	// TODO: archive v0.5 files and write the once-only flag.
 	return &MigrationResult{Performed: false}, nil
 }
 
 // migrationFlagFile returns the path to the once-only flag.
 // Centralised so cmd/server/main.go and tests can reference the same path.
 func migrationFlagFile(stateDir string) string {
-	// TODO Phase F.
+	// TODO: return the flag path once migration is implemented.
 	return ""
 }

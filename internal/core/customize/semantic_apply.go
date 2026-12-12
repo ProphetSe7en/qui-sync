@@ -2,7 +2,7 @@
 //
 // SemanticApply takes an upstream rule + a list of ops (produced by
 // SemanticDiff at capture time) and returns the resulting tree plus
-// any conflicts that arose. See docs/qui-sync/customize-v2-design.md §5.3.
+// any conflicts that arose.
 //
 // Distinguishing op variants (no separate types, derived from fields):
 //
@@ -104,7 +104,7 @@ func applyObjectKeyOp(root any, op *Op, conflicts *[]OpConflict) {
 				fmt.Sprintf("Key %q removed by maintainer; cannot replace", op.Field), nil)
 			return
 		}
-		// B6 fix from code review: implicit compare-and-swap. If
+		// Implicit compare-and-swap. If
 		// the captured op carries OldValue and upstream-now has
 		// drifted away from it, the maintainer has edited the same
 		// field — surface value_drifted instead of silently winning.
@@ -134,7 +134,7 @@ func applyObjectKeyOp(root any, op *Op, conflicts *[]OpConflict) {
 func applyArrayOp(root any, op *Op, conflicts *[]OpConflict) {
 	if len(op.Path) == 0 {
 		emit(conflicts, op, ConflictTypeChanged, SeverityHigh,
-			"Array op with empty Path — root is not an array in Qui rules", nil)
+			"Array op with empty Path: root is not an array in Qui rules", nil)
 		return
 	}
 	owner, key, ok := walkObjectParent(root, op.Path)
@@ -180,13 +180,12 @@ func applyArrayOp(root any, op *Op, conflicts *[]OpConflict) {
 		// Implicit compare-and-swap via Match.Fingerprint (OLD upstream fp).
 		idx, n := findByFingerprint(arr, op.Match.Fingerprint)
 		if n == 0 {
-			// B3 fix: precise drift-detection via Match.Partial,
+			// Precise drift detection via Match.Partial,
 			// captured alongside the full fp. Partial = same field+
 			// operator+negate, any value. A hit here means the
 			// maintainer edited the same leaf-test but with a
-			// different value → value_drifted. (Pre-B3 fallback used
-			// a probe-by-Field heuristic that false-matched across
-			// operators.)
+			// different value → value_drifted. (An earlier probe-by-Field
+			// heuristic false-matched across operators.)
 			if op.Match.Partial != "" {
 				partialIdx := findByPartialFingerprint(arr, op.Match.Partial)
 				if partialIdx >= 0 {
@@ -249,7 +248,7 @@ func applyArrayOp(root any, op *Op, conflicts *[]OpConflict) {
 			idx = target
 		}
 		// Apply sub-ops with arr[idx] as the new root. Sub-paths are
-		// relative to the matched group (per design Q6).
+		// relative to the matched group.
 		for j := range op.SubOps {
 			applyOp(arr[idx], &op.SubOps[j], conflicts)
 		}

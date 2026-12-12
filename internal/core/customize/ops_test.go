@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// Phase A smoke test: every Op kind round-trips through JSON without
-// losing or rearranging fields. Locks the on-disk shape down before
-// Phase B starts emitting these via SemanticDiff.
+// Every Op kind round-trips through JSON without
+// losing or rearranging fields. Locks down the on-disk shape that
+// SemanticDiff emits.
 
 func TestOp_JSONRoundTrip_Add(t *testing.T) {
 	original := Op{

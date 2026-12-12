@@ -12,7 +12,7 @@
 // the conversion in this one place and keep callsites looking
 // like the v0.5 Apply they replaced.
 //
-// Phase E.2 — Caller rewrite. Used by sync.go's apply path and
+// Used by sync.go's apply path and
 // by customize_handlers.go's diff-preview endpoint.
 
 package customize

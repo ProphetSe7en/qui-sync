@@ -2,7 +2,7 @@
 //
 // A Fingerprint is a hex-encoded SHA-256 truncated to 16 bytes (32 chars).
 // Two condition nodes have the same fingerprint iff they represent the
-// same logical test. See docs/qui-sync/customize-v2-design.md §4.1.
+// same logical test.
 
 package customize
 

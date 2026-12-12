@@ -26,7 +26,7 @@ import (
 // (target_gone on Replace/Descend, value_drifted, type_changed,
 // path_gone) require user review before we PUT to Qui.
 //
-// Phase E.2: this is the v2 equivalent of the v0.5 "applied.Conflict
+// This is the v2 equivalent of the v0.5 "applied.Conflict
 // is non-nil" check, which was binary. v2 has graded severity so we
 // surface only the operator-blocking ones to NeedsReview.
 func firstBlockingConflict(cs []customize.OpConflict) *customize.OpConflict {
@@ -497,7 +497,7 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 	dir := SubscriptionCloneDir(cfg.Paths().Sources, slug)
 	sha, err := CurrentSHA(ctx, dir)
 	if err != nil {
-		return nil, fmt.Errorf("no clone for subscription — run Pull first: %w", err)
+		return nil, fmt.Errorf("no clone for subscription (run Pull first): %w", err)
 	}
 
 	repoRules, err := listRepoRules(dir)
@@ -556,9 +556,8 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 	// instead of N disk reads (one per rule) inside the loop. Cheap
 	// even for subscriptions with hundreds of rules; saves a
 	// perceptible Plan-render latency in the customization-heavy
-	// case. v2 listing skips any v0.5 holdovers silently — those
-	// files are reported as "not customized" until Phase F migration
-	// archives them on next boot.
+	// case. v2 listing silently skips any old-format (v0.5) files,
+	// so those rules are reported as "not customized".
 	customizationSlugs := map[string]bool{}
 	if slugs, _ := customize.ListV2ForSubscription(cfg.Paths().State, slug); len(slugs) > 0 {
 		for _, s := range slugs {
@@ -980,7 +979,7 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 			liveRaw, ok := liveByID[d.QuiRuleID]
 			if !ok {
 				out.QuiRuleID = d.QuiRuleID
-				out.Error = fmt.Sprintf("rule #%d no longer exists in Qui instance %d — it may have been deleted in Qui since the plan was built", d.QuiRuleID, req.QuiInstanceID)
+				out.Error = fmt.Sprintf("rule #%d no longer exists in Qui instance %d: it may have been deleted in Qui since the plan was built", d.QuiRuleID, req.QuiInstanceID)
 				result.Failed = append(result.Failed, out)
 				continue
 			}

@@ -3,11 +3,8 @@
 // SemanticDiff is the v0.6+ replacement for the RFC 6902 JSON Patch
 // generation in capture.go. Output ops match by content fingerprint
 // instead of array index, so maintainer reorderings don't leak into
-// user customize-state. See docs/qui-sync/customize-v2-design.md §5.2.
-//
-// Phase C: implementation. Phase D adds SemanticApply. Phase E wires
-// them into handlers. Phase F migrates v0.5 customizations. v0.5 code
-// stays parallel until Phase E flips the switch.
+// user customize-state. SemanticApply (semantic_apply.go) is the
+// matching apply side.
 
 package customize
 
@@ -136,8 +133,7 @@ func diffObject(upMap, lvMap map[string]any, path []string, out *[]Op) {
 		// object-key Replace at the parent's path; apply sees this
 		// when Match==nil and uses Field as the key to overwrite.
 		// OldValue carries the upstream-at-capture-time value so
-		// apply can do an implicit compare-and-swap (B6 fix from
-		// review) — if upstream-now has a different value, we
+		// apply can do an implicit compare-and-swap: if upstream-now has a different value, we
 		// surface value_drifted instead of silently winning.
 		*out = append(*out, Op{
 			Kind:     OpReplace,
@@ -167,7 +163,7 @@ func diffArray(upArr, lvArr []any, path []string, out *[]Op) {
 			continue
 		}
 		// Recurse into the group. SubOps use paths relative to the
-		// matched group's interior (per design Q6 — relative paths
+		// matched group's interior. Relative paths
 		// keep ops portable across upstream restructures that move
 		// a whole group elsewhere).
 		var subOut []Op
@@ -214,7 +210,7 @@ func diffArray(upArr, lvArr []any, path []string, out *[]Op) {
 		upLeaf, _ := upArr[p.UpIdx].(map[string]any)
 		lvLeaf, _ := lvArr[p.LvIdx].(map[string]any)
 		oldFp := Compute(upLeaf)
-		// B3 fix: also stash the partial fp so apply can do an exact
+		// Also stash the partial fp so apply can do an exact
 		// lookup (instead of probing by field-existence) when the
 		// full fp misses because the maintainer drifted the same
 		// field. Partial fp = field+operator+negate, same key any value.
@@ -272,13 +268,12 @@ func diffArray(upArr, lvArr []any, path []string, out *[]Op) {
 // time we reach this one and its element has the same fingerprint
 // upstream-now as Compute(lvArr[lvIdx-1]) gave us at capture time.
 //
-// This fixes B1 (multi-add at the same anchor) from the Phase D code
-// review: previously two adjacent adds both resolved to Position.start,
+// This keeps multiple adds at the same anchor in order. Previously two adjacent adds both resolved to Position.start,
 // then apply did `insertAt(0, A)` followed by `insertAt(0, B)` and
 // produced `[B, A, ...]` instead of `[A, B, ...]`. Anchoring each add
 // on its true predecessor makes ops independent and order-preserving.
 //
-// FallbackEnd is always true at capture time (per design §4.2): if
+// FallbackEnd is always true at capture time: if
 // the anchor goes missing at apply (maintainer-side change between
 // capture and apply), the element lands at end-of-array with a
 // low-severity anchor_gone conflict rather than failing the op.

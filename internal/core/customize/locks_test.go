@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// TestSaveLocked_SerializesSameKey is the regression test for review
-// finding C1. Pre-fix, two concurrent Save calls for the same (sub,
+// TestSaveLocked_SerializesSameKey is the regression test for
+// concurrent saves. Before the fix, two concurrent Save calls for the same (sub,
 // slug) raced on the .tmp file and one's rename clobbered the other,
 // producing torn or lost data. With SaveLocked the per-key mutex
 // serializes them; the latter call's data must be what ends up on

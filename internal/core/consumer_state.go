@@ -110,9 +110,8 @@ type SubRuleStateData struct {
 }
 
 // DefaultPreservedFields lists the user-owned rule fields that survive
-// an update-existing apply. If a user needs a different set per rule,
-// they'll be able to edit it in v0.3; for MVP this list is the default
-// baked into every new rule entry.
+// an update-existing apply. This list is the default baked into every
+// new rule entry.
 func DefaultPreservedFields() []string {
 	return []string{
 		"trackerPattern",
@@ -391,7 +390,7 @@ func (s *ConsumerState) SetRuleAutoSync(slug, repoPath string, autoSync bool) bo
 // false when the rule isn't yet in state — Customize only makes
 // sense for rules with a recorded subscription mapping. The handler
 // is responsible for the storage-side cascade (delete customization
-// file on toggle-off) per spec Q9.
+// file on toggle-off).
 func (s *ConsumerState) SetRuleCustomizing(slug, repoPath string, customizing bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

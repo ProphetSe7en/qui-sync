@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.14-dev
+
+### Changed
+
+- **Clearer wording.** On-screen text, messages and log lines are easier to read. Nothing works differently.
+
 ## v0.6.13-dev
 
 ### Security

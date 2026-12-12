@@ -117,7 +117,7 @@ func CloneSubscription(ctx context.Context, remoteURL, branch, destDir string, a
 	defer lock.Unlock()
 
 	if _, err := os.Stat(filepath.Join(destDir, ".git")); err == nil {
-		return fmt.Errorf("%s already contains a git repo — use FetchSubscription instead", destDir)
+		return fmt.Errorf("%s already contains a git repo: use FetchSubscription instead", destDir)
 	}
 	if err := os.MkdirAll(filepath.Dir(destDir), 0o755); err != nil {
 		return err
@@ -156,7 +156,7 @@ func CloneSubscription(ctx context.Context, remoteURL, branch, destDir string, a
 				log.Printf("clean up failed clone %s: %v", destDir, rmErr)
 			}
 		}
-		return fmt.Errorf("git clone: %w — %s", err, sanitizeGitOutput(string(out), auth))
+		return fmt.Errorf("git clone: %w: %s", err, sanitizeGitOutput(string(out), auth))
 	}
 	return nil
 }
@@ -171,7 +171,7 @@ func FetchSubscription(ctx context.Context, destDir, branch string, auth GitAuth
 	defer lock.Unlock()
 
 	if _, err := os.Stat(filepath.Join(destDir, ".git")); err != nil {
-		return "", fmt.Errorf("%s is not a git repo — call CloneSubscription first", destDir)
+		return "", fmt.Errorf("%s is not a git repo: call CloneSubscription first", destDir)
 	}
 
 	// Re-compute auth env in case the stored URL needs token injection.
@@ -838,7 +838,7 @@ func runGit(ctx context.Context, dir string, extraEnv []string, args ...string) 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := scrubTokens(strings.TrimSpace(string(out)))
-		return "", fmt.Errorf("git %s: %w — %s", args[0], err, msg)
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, msg)
 	}
 	return string(out), nil
 }

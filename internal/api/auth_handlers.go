@@ -39,7 +39,7 @@ var setupTmpl = template.Must(template.New("setup").Parse(`<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>qui-sync — First-run setup</title>
+<title>qui-sync: First-run setup</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   body { background:#0f1115; color:#e6e6e6; font-family:-apple-system,Segoe UI,Roboto,sans-serif; margin:0; display:flex; min-height:100vh; align-items:center; justify-content:center; }
@@ -59,7 +59,7 @@ var setupTmpl = template.Must(template.New("setup").Parse(`<!DOCTYPE html>
 <body>
 <div class="card">
   <h1>Welcome to qui-sync</h1>
-  <p class="sub">Authentication is now required. Create the admin account to continue — you'll use this login every time you access qui-sync from outside your local network.</p>
+  <p class="sub">Authentication is now required. Create the admin account to continue. You'll use this login every time you access qui-sync from outside your local network.</p>
   {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
   <form method="POST" action="/setup">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
@@ -147,7 +147,7 @@ var loginTmpl = template.Must(template.New("login").Parse(`<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>qui-sync — Login</title>
+<title>qui-sync: Login</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   body { background:#0f1115; color:#e6e6e6; font-family:-apple-system,Segoe UI,Roboto,sans-serif; margin:0; display:flex; min-height:100vh; align-items:center; justify-content:center; }
@@ -564,11 +564,11 @@ func InitAuth(ctx context.Context, getCfg func() *core.Config, version string, m
 	if store.IsConfigured() {
 		log.Printf("auth: mode=%s required=%s user=%s", cfg.Mode, cfg.Requirement, store.Username())
 	} else {
-		log.Printf("auth: no credentials yet — first run, /setup wizard will prompt for admin user")
+		log.Printf("auth: no credentials yet (first run), /setup wizard will prompt for admin user")
 	}
 
 	if cfg.Mode == auth.ModeNone {
-		log.Printf("auth: WARNING — authentication is DISABLED via authentication=none. Do not expose this container to untrusted networks.")
+		log.Printf("auth: WARNING: authentication is DISABLED via authentication=none. Do not expose this container to untrusted networks.")
 	}
 
 	// Periodic loud warning while in none mode. Wrapped in utils.SafeGo so
@@ -583,7 +583,7 @@ func InitAuth(ctx context.Context, getCfg func() *core.Config, version string, m
 				return
 			case <-t.C:
 				if store.Config().Mode == auth.ModeNone {
-					log.Printf("auth: WARNING — authentication is still DISABLED. Every request is admin. Re-enable auth or restrict to 127.0.0.1.")
+					log.Printf("auth: WARNING: authentication is still DISABLED. Every request is admin. Re-enable auth or restrict to 127.0.0.1.")
 				}
 			}
 		}

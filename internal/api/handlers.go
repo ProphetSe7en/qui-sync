@@ -561,7 +561,7 @@ func (s *Server) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 	}
 	newCat := req.Category
 	if !categoryRegex.MatchString(newCat) {
-		writeErr(w, 400, fmt.Errorf("invalid category %q — use lowercase letters, digits, - and _ (max 63 chars)", newCat))
+		writeErr(w, 400, fmt.Errorf("invalid category %q: use lowercase letters, digits, - and _ (max 63 chars)", newCat))
 		return
 	}
 
@@ -906,7 +906,7 @@ func (s *Server) doExport(w http.ResponseWriter, r *http.Request, dryRun bool) {
 	// few hundred include keys and a handful of long per-rule comments —
 	// the previous 8 KiB limit was small enough that decode errors went
 	// silent and turned "user deselected most rules" into "publish all"
-	// for large rule sets (caught in code review). Decode errors now
+	// for large rule sets. Decode errors now
 	// produce a 400 so the client knows the include filter was ignored.
 	var req exportRequest
 	if r.Body != nil && r.ContentLength != 0 {
@@ -1159,7 +1159,7 @@ func (s *Server) handleRepoPull(w http.ResponseWriter, r *http.Request) {
 	tokenPath := filepath.Join(filepath.Dir(s.cfgPath), "git-push-token")
 	tokenBytes, err := os.ReadFile(tokenPath)
 	if err != nil {
-		writeErr(w, 400, fmt.Errorf("push token not configured — needed for pull too (same auth)"))
+		writeErr(w, 400, fmt.Errorf("push token not configured: needed for pull too (same auth)"))
 		return
 	}
 	token := strings.TrimSpace(string(tokenBytes))
@@ -1175,7 +1175,7 @@ func (s *Server) handleRepoPush(w http.ResponseWriter, r *http.Request) {
 	tokenPath := filepath.Join(filepath.Dir(s.cfgPath), "git-push-token")
 	tokenBytes, err := os.ReadFile(tokenPath)
 	if err != nil {
-		writeErr(w, 400, fmt.Errorf("push token not configured — create /config/git-push-token with your GitHub PAT, or paste it in Settings"))
+		writeErr(w, 400, fmt.Errorf("push token not configured: create /config/git-push-token with your GitHub PAT, or paste it in Settings"))
 		return
 	}
 	token := strings.TrimSpace(string(tokenBytes))
@@ -1195,7 +1195,7 @@ func (s *Server) handleRepoPush(w http.ResponseWriter, r *http.Request) {
 func (s *Server) newClient() (*core.QuiClient, error) {
 	cfg := s.getConfig()
 	if !cfg.IsQuiConfigured() {
-		return nil, fmt.Errorf("Qui is not configured yet — go to Settings and enter your Qui URL + API key")
+		return nil, fmt.Errorf("Qui is not configured yet: go to Settings and enter your Qui URL + API key")
 	}
 	key, err := cfg.ResolveAPIKey()
 	if err != nil {

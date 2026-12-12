@@ -85,7 +85,7 @@ func UpdateLatestExportNote(repoDir, note string) error {
 	}
 	header, rest := splitHeader(string(data))
 	if !strings.HasPrefix(rest, "## ") {
-		return fmt.Errorf("no changelog sections yet — run an export first")
+		return fmt.Errorf("no changelog sections yet: run an export first")
 	}
 	top, tail := sliceFirstSection(rest)
 	updated := replaceNoteInSection(top, strings.TrimSpace(note))
