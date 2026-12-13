@@ -72,7 +72,7 @@ func AppendChangelog(repoDir string, diff *ExportDiff, when time.Time, note stri
 
 // UpdateLatestExportNote rewrites the note paragraph of the top
 // (most-recent) section in CHANGELOG.md. The generated group lists
-// (Added/Updated/Renamed/Archived) are preserved byte-for-byte.
+// (Added/Updated/Renamed/Moved/Archived) are preserved byte-for-byte.
 //
 // An empty note removes any existing note paragraph. Returns an error
 // if CHANGELOG.md has no section yet — an edit needs an existing entry
@@ -248,6 +248,15 @@ func renderSection(date string, diff *ExportDiff, manualNote string) string {
 		sb.WriteString("### Renamed\n")
 		for _, e := range diff.Renamed {
 			fmt.Fprintf(&sb, "- `%s` (%s) — \"%s\" → \"%s\"", e.Slug, e.Category, e.OldName, e.Name)
+			writeCommentSuffix(&sb, e.Comment)
+			sb.WriteString("\n")
+		}
+		sb.WriteString("\n")
+	}
+	if len(diff.Moved) > 0 {
+		sb.WriteString("### Moved\n")
+		for _, e := range diff.Moved {
+			fmt.Fprintf(&sb, "- `%s` (%s) — %s (from `%s/`)", e.Slug, e.Category, e.Name, e.OldCategory)
 			writeCommentSuffix(&sb, e.Comment)
 			sb.WriteString("\n")
 		}

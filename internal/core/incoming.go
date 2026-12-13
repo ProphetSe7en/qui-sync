@@ -190,15 +190,16 @@ func movedOnInRepo(ctx context.Context, repo string, inst ExportInstance, r Auto
 		base.File = filepath.Base(path)
 		base.DeletedInRepo = true
 		return &base
-	case oldPath != "" && oldData != nil && filepath.Dir(oldPath) == filepath.Dir(path):
-		// Renamed in Qui. The rename publishes Qui's version under the
-		// new name and removes the old file, so an edit there would go.
+	case oldPath != "" && oldData != nil && (filepath.Dir(oldPath) == filepath.Dir(path) || inst.QuiInstanceID == GlobalID):
+		// Renamed or moved to Global in Qui. That publishes Qui's version
+		// in a new file and removes the old one, so an edit there would go.
 		baseline := published(oldPath)
 		if baseline == "" || ruleContentHash(oldData) == baseline {
 			return nil
 		}
 		base.QuiChanged = true
 		base.File = filepath.Base(oldPath)
+		base.Category = filepath.Base(filepath.Dir(oldPath))
 		base.FieldChanges = computeFieldChanges(rendered, oldData)
 		return &base
 	}
@@ -273,7 +274,7 @@ func newRepoRuleFiles(cfg *Config, state *MaintainerState, known map[string]bool
 	repo := cfg.Paths().Repo
 	var out []DiffEntry
 	doneCategory := map[string]bool{}
-	for _, inst := range cfg.ExportInstances {
+	for _, inst := range cfg.PublishSources() {
 		if state.IsInstanceExcluded(inst.QuiInstanceID) || inst.Category == "" || doneCategory[inst.Category] {
 			continue
 		}
@@ -320,7 +321,7 @@ func newRepoRuleFiles(cfg *Config, state *MaintainerState, known map[string]bool
 func knownRulePaths(cfg *Config, state *MaintainerState) map[string]bool {
 	repo := cfg.Paths().Repo
 	out := map[string]bool{}
-	for _, inst := range cfg.ExportInstances {
+	for _, inst := range cfg.PublishSources() {
 		for _, e := range state.RulesSnapshot(inst.QuiInstanceID) {
 			if e.LastName == "" {
 				continue
@@ -397,7 +398,7 @@ func TakeIncoming(ctx context.Context, cfg *Config, client *QuiClient, items []T
 		return nil, err
 	}
 	category := map[int]string{}
-	for _, inst := range cfg.ExportInstances {
+	for _, inst := range cfg.PublishSources() {
 		category[inst.QuiInstanceID] = inst.Category
 	}
 
@@ -423,11 +424,15 @@ func TakeIncoming(ctx context.Context, cfg *Config, client *QuiClient, items []T
 		cat, ok := category[instID]
 		if !ok || state.IsInstanceExcluded(instID) {
 			for _, it := range group {
+				if instID == GlobalID {
+					fail(it, errors.New("Global rules are not shared"))
+					continue
+				}
 				fail(it, fmt.Errorf("instance %d is not exported", instID))
 			}
 			continue
 		}
-		live, err := client.ListAutomations(ctx, instID)
+		live, err := client.ListRules(ctx, instID)
 		if err != nil {
 			for _, it := range group {
 				fail(it, fmt.Errorf("list rules in Qui: %w", err))
@@ -445,10 +450,20 @@ func TakeIncoming(ctx context.Context, cfg *Config, client *QuiClient, items []T
 			it      TakeItem
 			data    []byte
 			rule    *Automation
+			cat     string // folder the file is in
 			deleted bool
 		}
 		var todo []planned
 		for _, it := range group {
+			cat := cat
+			if r, ok := liveByID[it.QuiID]; ok && instID == GlobalID {
+				// A rule moved to Global since the last publish still has
+				// its file in its old folder. The next publish moves it.
+				adoptMovedToGlobal(cfg, state, r, nil)
+				if e, ok := state.Lookup(instID, it.QuiID); ok && e.Category != "" {
+					cat = e.Category
+				}
+			}
 			data, rule, err := checkTakeItem(paths.Repo, cat, state, it, liveByID, liveByFile)
 			if err != nil {
 				fail(it, err)
@@ -461,7 +476,7 @@ func TakeIncoming(ctx context.Context, cfg *Config, client *QuiClient, items []T
 				result.Unshared++
 				continue
 			}
-			todo = append(todo, planned{it: it, data: data, rule: rule})
+			todo = append(todo, planned{it: it, data: data, rule: rule, cat: cat})
 		}
 		if len(todo) == 0 {
 			if err := state.Save(paths.State); err != nil {
@@ -469,7 +484,11 @@ func TakeIncoming(ctx context.Context, cfg *Config, client *QuiClient, items []T
 			}
 			continue
 		}
-		backup, err := BackupBeforeWrite(ctx, cfg, instID, live, BackupKindBeforeSync)
+		// With no Global rules yet there is nothing to lose.
+		var backup string
+		if instID != GlobalID || len(live) > 0 {
+			backup, err = BackupBeforeWrite(ctx, cfg, instID, live, BackupKindBeforeSync)
+		}
 		if err != nil {
 			for _, p := range todo {
 				fail(p.it, fmt.Errorf("backup before writing failed, nothing was changed in Qui: %w", err))
@@ -479,7 +498,9 @@ func TakeIncoming(ctx context.Context, cfg *Config, client *QuiClient, items []T
 			}
 			continue
 		}
-		result.Backups = append(result.Backups, backup)
+		if backup != "" {
+			result.Backups = append(result.Backups, backup)
+		}
 
 		for _, p := range todo {
 			if err := ctx.Err(); err != nil {
@@ -502,7 +523,7 @@ func TakeIncoming(ctx context.Context, cfg *Config, client *QuiClient, items []T
 					fail(p.it, err)
 					continue
 				}
-				if err := client.UpdateAutomation(ctx, instID, p.rule.ID, payload); err != nil {
+				if err := client.UpdateRule(ctx, instID, p.rule.ID, payload); err != nil {
 					fail(p.it, err)
 					continue
 				}
@@ -513,7 +534,7 @@ func TakeIncoming(ctx context.Context, cfg *Config, client *QuiClient, items []T
 				} else if taken := state.AllSlugsInInstance(instID); slug == "" || taken[slug] {
 					slug = UniqueSlug(parsed.Name, taken)
 				}
-				state.Assign(instID, ruleID, slug, parsed.Name, cat)
+				state.Assign(instID, ruleID, slug, parsed.Name, p.cat)
 				result.Updated++
 			} else {
 				payload, err := buildCreatePayload(rr, nil)
@@ -530,7 +551,7 @@ func TakeIncoming(ctx context.Context, cfg *Config, client *QuiClient, items []T
 					}
 					payload, _ = json.Marshal(obj)
 				}
-				id, err := client.CreateAutomation(ctx, instID, payload)
+				id, err := client.CreateRule(ctx, instID, payload)
 				if err != nil {
 					fail(p.it, err)
 					continue
@@ -540,7 +561,7 @@ func TakeIncoming(ctx context.Context, cfg *Config, client *QuiClient, items []T
 				if taken := state.AllSlugsInInstance(instID); slug == "" || taken[slug] {
 					slug = UniqueSlug(parsed.Name, taken)
 				}
-				state.Assign(instID, ruleID, slug, parsed.Name, cat)
+				state.Assign(instID, ruleID, slug, parsed.Name, p.cat)
 				result.Created++
 			}
 			if parsed.SortOrder != nil {

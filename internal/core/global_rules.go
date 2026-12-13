@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -15,16 +17,32 @@ import (
 // any instance's list, so everything that should cover them has to ask
 // for them by name.
 
-// GlobalBackupID stands for the Global rules where the backup code
-// takes an instance id. It is not a Qui id and is never sent to Qui:
-// the functions that accept it call the separate Global methods below,
+// GlobalID stands for the Global rules where qui-sync otherwise uses an
+// instance id: in backups, in state and in the Publish and Subscribe
+// code. It is not a Qui id and is never sent to Qui. ListRules,
+// CreateRule and UpdateRule turn it into the separate Global endpoints,
 // so a missing or wrong instance id cannot reach rules that run on
 // every instance.
-const GlobalBackupID = -1
+const GlobalID = -1
 
 // GlobalBackupName is the Global rules' directory under backups-full
 // and their key in the API.
 const GlobalBackupName = "global"
+
+// GlobalCategory is the folder a share repository keeps Global rules in.
+// No instance can use it as its folder while Global rules are shared.
+const GlobalCategory = "global"
+
+// GlobalMarkerFile marks a rule folder as holding Global rules. The
+// folder name alone is not enough: "global" may be an ordinary folder in
+// a repository from before Global rules. Older qui-sync versions only
+// read .json files, so they ignore it.
+const GlobalMarkerFile = ".qui-sync-global"
+
+const globalMarkerText = `The rules in this folder are Global rules: in Qui they belong to no
+instance and run on all of them. qui-sync reads this file to add them as
+Global rules. Keep it here.
+`
 
 var (
 	// ErrGlobalRulesUnsupported: this Qui is older than Global rules.
@@ -61,11 +79,34 @@ func (c *QuiClient) ListGlobalAutomations(ctx context.Context) ([]Automation, er
 		return nil, err
 	}
 	for i := range rules {
+		rules[i].ExcludedOn = excludedInstances(rules[i].Raw)
 		if rules[i].Raw, err = withoutListOnlyFields(rules[i].Raw); err != nil {
 			return nil, fmt.Errorf("decode Global rule %q: %w", rules[i].Name, err)
 		}
 	}
 	return rules, nil
+}
+
+// excludedInstances reads which instances Qui says a Global rule is set
+// not to run on. An instance that only lacks something the rule needs is
+// not one of them.
+func excludedInstances(raw json.RawMessage) []int {
+	var rule struct {
+		WillNotRunOn []struct {
+			Excluded   bool `json:"excluded"`
+			InstanceID int  `json:"instanceId"`
+		} `json:"willNotRunOn"`
+	}
+	if err := json.Unmarshal(raw, &rule); err != nil {
+		return nil
+	}
+	var out []int
+	for _, skip := range rule.WillNotRunOn {
+		if skip.Excluded {
+			out = append(out, skip.InstanceID)
+		}
+	}
+	return out
 }
 
 // withoutListOnlyFields drops willNotRunOn, which Qui works out for the
@@ -94,6 +135,55 @@ func (c *QuiClient) CreateGlobalAutomation(ctx context.Context, payload json.Raw
 func (c *QuiClient) UpdateGlobalAutomation(ctx context.Context, ruleID int, payload json.RawMessage) error {
 	_, err := c.do(ctx, "PUT", fmt.Sprintf("%s/%d", c.globalURL(), ruleID), bytes.NewReader(payload))
 	return err
+}
+
+// MoveRuleToGlobal makes an instance rule a Global rule. Qui keeps its
+// id, turns it off and puts it last among the Global rules. A Qui that
+// can limit Global rules to some instances limits it to this one.
+func (c *QuiClient) MoveRuleToGlobal(ctx context.Context, instanceID, ruleID int) error {
+	payload, err := json.Marshal(map[string]int{"instanceId": instanceID, "ruleId": ruleID})
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, "POST", c.globalURL()+"/move", bytes.NewReader(payload))
+	return err
+}
+
+// ListRules lists an instance's rules, or the Global rules for GlobalID.
+func (c *QuiClient) ListRules(ctx context.Context, id int) ([]Automation, error) {
+	if id == GlobalID {
+		return c.ListGlobalAutomations(ctx)
+	}
+	return c.ListAutomations(ctx, id)
+}
+
+// CreateRule adds a rule to an instance, or a Global rule for GlobalID.
+func (c *QuiClient) CreateRule(ctx context.Context, id int, payload json.RawMessage) (int, error) {
+	if id == GlobalID {
+		return c.CreateGlobalAutomation(ctx, payload)
+	}
+	return c.CreateAutomation(ctx, id, payload)
+}
+
+// UpdateRule replaces a rule on an instance, or a Global rule for
+// GlobalID.
+func (c *QuiClient) UpdateRule(ctx context.Context, id, ruleID int, payload json.RawMessage) error {
+	if id == GlobalID {
+		return c.UpdateGlobalAutomation(ctx, ruleID, payload)
+	}
+	return c.UpdateAutomation(ctx, id, ruleID, payload)
+}
+
+// ValidTarget reports whether id names somewhere rules can live: a Qui
+// instance or the Global rules.
+func ValidTarget(id int) bool { return id > 0 || id == GlobalID }
+
+// isGlobalFolder reports whether a rule folder is marked as holding
+// Global rules. The marker must be a regular file, as for rule files: a
+// subscribed repository is third-party content.
+func isGlobalFolder(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, GlobalMarkerFile))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // globalRulesByID returns the Global rules by id, to tell a rule that
@@ -166,7 +256,7 @@ type GlobalBackupResult struct {
 // schedule run. Every schedule covers them, since they belong to no
 // instance a schedule could pick.
 func BackupGlobalForSchedule(ctx context.Context, cfg *Config, client *QuiClient) (GlobalBackupResult, error) {
-	dir, n, err := CreateBackup(ctx, cfg, client, GlobalBackupID)
+	dir, n, err := CreateBackup(ctx, cfg, client, GlobalID)
 	if skipGlobalBackup(err) {
 		return GlobalBackupResult{}, nil
 	}

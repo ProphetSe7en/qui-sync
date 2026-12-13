@@ -39,7 +39,7 @@ func TestRestoreRequestForGlobalRules(t *testing.T) {
 
 func TestListBackupsIncludesGlobal(t *testing.T) {
 	s, cfg := newMaintainerServer(t)
-	for _, id := range []int{1, core.GlobalBackupID} {
+	for _, id := range []int{1, core.GlobalID} {
 		if err := os.MkdirAll(filepath.Join(core.InstanceBackupDir(cfg, id), "2026-01-02_03-04-05"), 0o755); err != nil {
 			t.Fatal(err)
 		}

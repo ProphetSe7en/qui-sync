@@ -49,6 +49,15 @@ qui:
 #   /data/sources/  — sync subscription clones (never pushed)
 repo_dir: /data/repo
 
+# Share Qui's Global rules too, in the folder "global". Off by default.
+# Needs Qui 1.38 or newer and an API key that is not limited to certain
+# instances. Turn it on from the Publish tab, which checks both.
+# share_global_rules: false
+
+# Keep qui-workflows.json in the repository: one file with all the shared
+# rules, for people who import them in Qui without qui-sync.
+# rule_file: false
+
 # REQUIRED: which Qui instances to export, and which category folder each maps to.
 # Each instance becomes a subfolder of <repo_dir>/rules/.
 # You can have more than one instance per category (merged), but normally 1:1.

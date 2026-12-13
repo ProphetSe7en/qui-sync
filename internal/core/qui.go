@@ -83,6 +83,8 @@ type Automation struct {
 	Notify         bool            `json:"notify,omitempty"`
 	SortOrder      int             `json:"sortOrder"`
 	Raw            json.RawMessage `json:"-"`
+	// ExcludedOn lists the instances a Global rule is set not to run on.
+	ExcludedOn []int `json:"-"`
 }
 
 // UnmarshalJSON stores the raw payload in addition to the typed fields.

@@ -18,10 +18,10 @@ import (
 const BackupTimestampLayout = "2006-01-02_15-04-05"
 
 // InstanceBackupDir returns the <data-volume>/backups-full/<instance-id>/
-// root where that instance's snapshots are stored. GlobalBackupID gives
+// root where that instance's snapshots are stored. GlobalID gives
 // <data-volume>/backups-full/global/.
 func InstanceBackupDir(cfg *Config, instanceID int) string {
-	if instanceID == GlobalBackupID {
+	if instanceID == GlobalID {
 		return filepath.Join(cfg.Paths().FullBackups, GlobalBackupName)
 	}
 	return filepath.Join(cfg.Paths().FullBackups, strconv.Itoa(instanceID))
@@ -39,14 +39,14 @@ func InstanceBackupDir(cfg *Config, instanceID int) string {
 // cleanup pass can sweep — the finished list never contains partial
 // snapshots.
 //
-// With GlobalBackupID it backs up the Global rules instead. When there
+// With GlobalID it backs up the Global rules instead. When there
 // are none it writes nothing and returns ErrNoGlobalRules, so a Qui that
 // does not use them gets no row of empty snapshots.
 //
 // Used by both the manual "Backup now" button and the background
 // scheduler so the on-disk shape is identical regardless of trigger.
 func CreateBackup(ctx context.Context, cfg *Config, client *QuiClient, instanceID int) (dir string, ruleCount int, err error) {
-	if instanceID <= 0 && instanceID != GlobalBackupID {
+	if instanceID <= 0 && instanceID != GlobalID {
 		return "", 0, fmt.Errorf("invalid instance id %d", instanceID)
 	}
 	// Serialise concurrent CreateBackup calls for the same instance so
@@ -57,7 +57,7 @@ func CreateBackup(ctx context.Context, cfg *Config, client *QuiClient, instanceI
 	mu.Lock()
 	defer mu.Unlock()
 	var rules []Automation
-	if instanceID == GlobalBackupID {
+	if instanceID == GlobalID {
 		rules, err = client.ListGlobalAutomations(ctx)
 		if err == nil && len(rules) == 0 {
 			err = ErrNoGlobalRules
@@ -254,7 +254,7 @@ func PruneAllBackups(cfg *Config, retentionDays, keepLastN int, now time.Time) (
 		}
 		id, err := strconv.Atoi(e.Name())
 		if e.Name() == GlobalBackupName {
-			id, err = GlobalBackupID, nil
+			id, err = GlobalID, nil
 		}
 		if err != nil {
 			continue

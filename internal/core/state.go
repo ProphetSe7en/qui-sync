@@ -59,7 +59,10 @@ type RuleStateEntry struct {
 // it when a change would be lost or misread by an older build; an older
 // build then refuses the file instead of rewriting it without the
 // fields it does not know.
-const StateVersion = 1
+//
+// 2: rules linked to GlobalID. An older build takes such a rule for one
+// it has never seen and creates it again on an instance.
+const StateVersion = 2
 
 // ErrStateTooNew is returned for a state file written by a newer
 // qui-sync. Going back to an older version is only safe with the state
@@ -343,11 +346,29 @@ func (s *MaintainerState) RenameCategory(quiInstanceID int, oldCat, newCat strin
 func (s *MaintainerState) IsExcluded(quiInstanceID, quiRuleID int) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	inst := s.ExcludedRules[strconv.Itoa(quiInstanceID)]
-	if inst == nil {
-		return false
+	if quiInstanceID == GlobalID {
+		// Moving a rule to Global keeps its id. A rule the user keeps
+		// private must not become shared that way, so leaving it out on
+		// its old instance counts here too.
+		for _, rules := range s.ExcludedRules {
+			if rules[strconv.Itoa(quiRuleID)] {
+				return true
+			}
+		}
+		return s.onExcludedInstanceLocked(strconv.Itoa(quiRuleID))
 	}
-	return inst[strconv.Itoa(quiRuleID)]
+	return s.ExcludedRules[strconv.Itoa(quiInstanceID)][strconv.Itoa(quiRuleID)]
+}
+
+// onExcludedInstanceLocked reports whether a rule was last known on an
+// instance that is left out as a whole.
+func (s *MaintainerState) onExcludedInstanceLocked(ruleKey string) bool {
+	for key, on := range s.ExcludedInstances {
+		if inst := s.Instances[key]; on && inst != nil && key != strconv.Itoa(GlobalID) && inst.Rules[ruleKey] != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // SetExcluded toggles exclusion. Passing false removes the entry so the
@@ -367,10 +388,23 @@ func (s *MaintainerState) SetExcluded(quiInstanceID, quiRuleID int, excluded boo
 		s.ExcludedRules[instKey][ruleKey] = true
 		return
 	}
-	if s.ExcludedRules[instKey] != nil {
-		delete(s.ExcludedRules[instKey], ruleKey)
-		if len(s.ExcludedRules[instKey]) == 0 {
-			delete(s.ExcludedRules, instKey)
+	for key, rules := range s.ExcludedRules {
+		// A Global rule may be left out under its old instance, see
+		// IsExcluded.
+		if key != instKey && quiInstanceID != GlobalID {
+			continue
+		}
+		delete(rules, ruleKey)
+		if len(rules) == 0 {
+			delete(s.ExcludedRules, key)
+		}
+	}
+	if quiInstanceID == GlobalID {
+		// Shared on its own from now on, whatever its old instance says.
+		for key, on := range s.ExcludedInstances {
+			if inst := s.Instances[key]; on && inst != nil && key != instKey {
+				delete(inst.Rules, ruleKey)
+			}
 		}
 	}
 }
@@ -403,10 +437,28 @@ func (s *MaintainerState) ExcludedSnapshot(quiInstanceID int) map[int]bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := map[int]bool{}
-	src := s.ExcludedRules[strconv.Itoa(quiInstanceID)]
-	for k := range src {
-		if n, err := strconv.Atoi(k); err == nil {
-			out[n] = true
+	for key, rules := range s.ExcludedRules {
+		// For the Global rules every instance counts, see IsExcluded.
+		if key != strconv.Itoa(quiInstanceID) && quiInstanceID != GlobalID {
+			continue
+		}
+		for k := range rules {
+			if n, err := strconv.Atoi(k); err == nil {
+				out[n] = true
+			}
+		}
+	}
+	if quiInstanceID == GlobalID {
+		for key, on := range s.ExcludedInstances {
+			inst := s.Instances[key]
+			if !on || inst == nil || key == strconv.Itoa(GlobalID) {
+				continue
+			}
+			for k := range inst.Rules {
+				if n, err := strconv.Atoi(k); err == nil {
+					out[n] = true
+				}
+			}
 		}
 	}
 	return out

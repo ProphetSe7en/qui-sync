@@ -225,7 +225,7 @@ func (b *BackupScheduler) runOnce(ctx context.Context, scheduleID string) {
 	case global.Rules > 0:
 		b.logger.Printf("%q: Global rules: %d rules → %s", sched.Name, global.Rules, global.Dir)
 		successCount++
-		prune = append(prune, GlobalBackupID)
+		prune = append(prune, GlobalID)
 	}
 
 	// Prune AFTER the new snapshot lands so today's safety net is
@@ -262,7 +262,7 @@ func (b *BackupScheduler) runOnce(ctx context.Context, scheduleID string) {
 
 // backupScopeLabel names what a snapshot covers, for the log.
 func backupScopeLabel(id int) string {
-	if id == GlobalBackupID {
+	if id == GlobalID {
 		return "Global rules"
 	}
 	return "instance " + itoa(id)
@@ -314,7 +314,7 @@ func EffectiveRetentionForInstance(cfg *Config, instanceID int) (retentionDays, 
 			continue
 		}
 		// Every schedule backs up the Global rules.
-		covers := instanceID == GlobalBackupID
+		covers := instanceID == GlobalID
 		for _, id := range ResolveScheduleInstances(cfg, s) {
 			if id == instanceID {
 				covers = true

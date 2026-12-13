@@ -59,7 +59,7 @@ func (s *Server) handleSetupDiff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if req.Subscription == "" || req.RepoPath == "" || req.QuiInstanceID <= 0 || req.QuiRuleID <= 0 {
+	if req.Subscription == "" || req.RepoPath == "" || !core.ValidTarget(req.QuiInstanceID) || req.QuiRuleID <= 0 {
 		writeErr(w, 400, fmt.Errorf("subscription, repo_path, qui_instance_id, qui_rule_id are required"))
 		return
 	}
@@ -107,7 +107,7 @@ func (s *Server) handleCaptureCustomization(w http.ResponseWriter, r *http.Reque
 		writeErr(w, 400, err)
 		return
 	}
-	if req.Subscription == "" || req.RepoPath == "" || req.QuiInstanceID <= 0 || req.QuiRuleID <= 0 {
+	if req.Subscription == "" || req.RepoPath == "" || !core.ValidTarget(req.QuiInstanceID) || req.QuiRuleID <= 0 {
 		writeErr(w, 400, fmt.Errorf("subscription, repo_path, qui_instance_id, qui_rule_id are required"))
 		return
 	}
@@ -428,7 +428,7 @@ func (s *Server) loadUpstreamAndLive(r *http.Request, sub, repoPath string, inst
 	if err != nil {
 		return nil, nil, "", err
 	}
-	rules, err := client.ListAutomations(r.Context(), instID)
+	rules, err := client.ListRules(r.Context(), instID)
 	if err != nil {
 		return nil, nil, "", badGatewayErr{msg: fmt.Sprintf("list Qui automations: %v", err)}
 	}
@@ -439,7 +439,11 @@ func (s *Server) loadUpstreamAndLive(r *http.Request, sub, repoPath string, inst
 		}
 	}
 	if live == nil {
-		return nil, nil, "", notFoundErr{msg: fmt.Sprintf("Qui rule %d not found on instance %d", ruleID, instID)}
+		where := fmt.Sprintf("on instance %d", instID)
+		if instID == core.GlobalID {
+			where = "among the Global rules"
+		}
+		return nil, nil, "", notFoundErr{msg: fmt.Sprintf("Qui rule %d not found %s", ruleID, where)}
 	}
 	return upstream, live, ruleSlug, nil
 }

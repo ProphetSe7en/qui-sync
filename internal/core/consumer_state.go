@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -51,7 +52,8 @@ type SubscriptionAuth struct {
 // SubRuleStateData is one rule's mapping, remembered across applies so
 // the user's linking decisions persist.
 type SubRuleStateData struct {
-	// QuiInstanceID the rule is applied to. 0 until first plan+apply.
+	// QuiInstanceID the rule is applied to, or GlobalID for a Global
+	// rule. 0 until first plan+apply.
 	QuiInstanceID int `json:"qui_instance_id,omitempty"`
 	// QuiRuleID is Qui's server-assigned id. 0 for create_new before first apply.
 	QuiRuleID int `json:"qui_rule_id,omitempty"`
@@ -107,6 +109,10 @@ type SubRuleStateData struct {
 	// Toggling OFF cascades to deleting any stored customization file
 	// for this rule.
 	Customizing bool `json:"customizing,omitempty"`
+	// FromCategory is the repo folder the rule was in before the
+	// maintainer moved it to or from the Global folder. A subscription to
+	// one folder keeps following a rule that left it this way.
+	FromCategory string `json:"from_category,omitempty"`
 }
 
 // DefaultPreservedFields lists the user-owned rule fields that survive
@@ -327,6 +333,25 @@ func (s *ConsumerState) SetRuleDecision(slug, repoPath string, instanceID, quiRu
 	return nil
 }
 
+// SkipWithoutLink skips a rule and forgets the Qui rule it was linked to.
+// Including it again starts over, with a match by name.
+func (s *ConsumerState) SkipWithoutLink(slug, repoPath string, target int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.ruleLocked(slug, repoPath)
+	if r == nil {
+		return
+	}
+	r.QuiInstanceID = target
+	r.QuiRuleID = 0
+	r.LinkedAction = "skip"
+	r.AppliedSHA = ""
+	r.AppliedInputHash = ""
+	r.QuiHash = ""
+	r.QuiSortOrder = nil
+	r.SortOrderOverride = nil
+}
+
 // RelinkRule points a rule entry at a new Qui rule id when the rule it
 // was linked to is gone and the same rule exists under newID. Unlike
 // SetRuleDecision it keeps the content hashes: they still describe this
@@ -344,6 +369,61 @@ func (s *ConsumerState) RelinkRule(slug, repoPath string, oldID, newID int) bool
 	// reorder the user made in Qui; don't adopt it as an override.
 	r.QuiSortOrder = nil
 	return true
+}
+
+// FollowToGlobal records that a linked rule was moved to Global in Qui,
+// where it keeps its id. The hashes still describe the rule. The
+// sort-order baseline is kept on purpose: the rule has a new place among
+// the Global rules, and the next plan takes that over like any other
+// reorder made in Qui. Returns false unless the entry still links to id
+// on an instance.
+func (s *ConsumerState) FollowToGlobal(slug, repoPath string, id int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.ruleLocked(slug, repoPath)
+	if r == nil || r.LinkedAction != "update_existing" || r.QuiRuleID != id || r.QuiInstanceID == GlobalID {
+		return false
+	}
+	r.QuiInstanceID = GlobalID
+	return true
+}
+
+// MoveRuleEntry gives a rule's entry a new repo path, after the
+// maintainer moved the file to another folder. Everything the entry
+// remembers (link, hashes, Auto, Customize) follows the rule. Returns
+// false when there is no entry to move or the new path already has a
+// decision for instanceID or the Global rules.
+func (s *ConsumerState) MoveRuleEntry(slug, from, to string, instanceID int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.ruleLocked(slug, from)
+	if r == nil || from == to {
+		return false
+	}
+	if taken := s.ruleLocked(slug, to); entryInPlan(taken, instanceID) && taken.LinkedAction != "" {
+		return false
+	}
+	if r.FromCategory == "" {
+		r.FromCategory, _, _ = strings.Cut(from, "/")
+	}
+	r.DeactivatedBecauseRemoved = false
+	sub := s.Subscriptions[slug]
+	sub.Rules[to] = r
+	delete(sub.Rules, from)
+	return true
+}
+
+// SetRuleTarget records that a rule now lives somewhere else in Qui
+// under the same id, without the priority it had where it was. The
+// content hashes are kept.
+func (s *ConsumerState) SetRuleTarget(slug, repoPath string, target int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.ruleLocked(slug, repoPath); r != nil && r.QuiInstanceID != target {
+		r.QuiInstanceID = target
+		r.SortOrderOverride = nil
+		r.QuiSortOrder = nil
+	}
 }
 
 // SetTargetInstanceID atomically sets the apply-target instance for a

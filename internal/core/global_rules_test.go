@@ -13,7 +13,7 @@ import (
 
 func latestGlobalBackup(t *testing.T, cfg *Config) string {
 	t.Helper()
-	names, err := ListInstanceBackups(cfg, GlobalBackupID)
+	names, err := ListInstanceBackups(cfg, GlobalID)
 	if err != nil || len(names) == 0 {
 		t.Fatalf("no Global backup: %v %v", names, err)
 	}
@@ -29,7 +29,7 @@ func TestGlobalBackupAndRestore(t *testing.T) {
 	kept := q.addGlobal(liveRule("Tag seeded", 1))
 	gone := q.addGlobal(liveRule("Delete old", 2))
 
-	dir, n, err := CreateBackup(ctx, cfg, q.client(), GlobalBackupID)
+	dir, n, err := CreateBackup(ctx, cfg, q.client(), GlobalID)
 	if err != nil || n != 2 {
 		t.Fatalf("backup: %d rules, %v", n, err)
 	}
@@ -43,7 +43,7 @@ func TestGlobalBackupAndRestore(t *testing.T) {
 	q.mu.Unlock()
 	q.resetRequests()
 
-	res, err := RestoreBackup(ctx, cfg, q.client(), GlobalBackupID, filepath.Base(dir), GlobalBackupID)
+	res, err := RestoreBackup(ctx, cfg, q.client(), GlobalID, filepath.Base(dir), GlobalID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,14 +77,14 @@ func TestGlobalBackupWithoutGlobalRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			q, cfg := newMaintainerFixture(t)
 			q.global, q.globalStatus = tc.global, tc.status
-			_, _, err := CreateBackup(ctx, cfg, q.client(), GlobalBackupID)
+			_, _, err := CreateBackup(ctx, cfg, q.client(), GlobalID)
 			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) {
 				t.Errorf("error = %v, want %v", err, tc.want)
 			}
 			if _, err := BackupGlobalForSchedule(ctx, cfg, q.client()); (err == nil) != tc.quiet {
 				t.Errorf("schedule run: error = %v, want none: %v", err, tc.quiet)
 			}
-			if _, err := os.Stat(InstanceBackupDir(cfg, GlobalBackupID)); err == nil {
+			if _, err := os.Stat(InstanceBackupDir(cfg, GlobalID)); err == nil {
 				t.Error("an empty backup directory was left behind")
 			}
 		})
@@ -124,7 +124,7 @@ func TestScheduleRunBacksUpGlobalRules(t *testing.T) {
 	if names, _ := ListInstanceBackups(cfg, 1); len(names) != 1 {
 		t.Errorf("instance backups: %v", names)
 	}
-	if days, keep := EffectiveRetentionForInstance(cfg, GlobalBackupID); days != 30 || keep != 3 {
+	if days, keep := EffectiveRetentionForInstance(cfg, GlobalID); days != 30 || keep != 3 {
 		t.Errorf("Global retention = %d days, keep %d", days, keep)
 	}
 }
@@ -134,7 +134,7 @@ func TestScheduleRunBacksUpGlobalRules(t *testing.T) {
 func TestGlobalSnapshotsAreNotPrunedAway(t *testing.T) {
 	q, cfg := newMaintainerFixture(t)
 	q.addRule(1, liveRule("Delete noHL", 1))
-	old := filepath.Join(InstanceBackupDir(cfg, GlobalBackupID), "2020-01-01_00-00-00")
+	old := filepath.Join(InstanceBackupDir(cfg, GlobalID), "2020-01-01_00-00-00")
 	if err := os.MkdirAll(old, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestGlobalSnapshotsAreNotPrunedAway(t *testing.T) {
 		t.Fatal("pruned although there were no Global rules to back up")
 	}
 	cfg.BackupSchedules = []BackupSchedule{short, {ID: "k", Name: "Keep", Cron: "@daily", Enabled: true, Instances: []int{2}, KeepLastN: 5}}
-	if days, keep := EffectiveRetentionForInstance(cfg, GlobalBackupID); days != 0 || keep != 0 {
+	if days, keep := EffectiveRetentionForInstance(cfg, GlobalID); days != 0 || keep != 0 {
 		t.Errorf("retention = %d days, keep %d", days, keep)
 	}
 	q.addGlobal(liveRule("Tag seeded", 1))
@@ -205,7 +205,7 @@ func TestOldSnapshotWithTheSameNameIsNotANewBackup(t *testing.T) {
 func TestRestoreDoesNotMixGlobalAndInstance(t *testing.T) {
 	q, cfg := newMaintainerFixture(t)
 	q.addGlobal(liveRule("Tag seeded", 1))
-	for _, ids := range [][2]int{{GlobalBackupID, 1}, {1, GlobalBackupID}, {0, 0}, {-2, -2}} {
+	for _, ids := range [][2]int{{GlobalID, 1}, {1, GlobalID}, {0, 0}, {-2, -2}} {
 		if _, err := RestoreBackup(context.Background(), cfg, q.client(), ids[0], "x", ids[1]); !errors.Is(err, ErrInvalidBackupName) {
 			t.Errorf("restore %v: %v", ids, err)
 		}
@@ -326,7 +326,7 @@ func TestExportKeepsFileOfRuleMovedToGlobal(t *testing.T) {
 func TestGlobalBackupFileCanBeSentBack(t *testing.T) {
 	q, cfg := newMaintainerFixture(t)
 	q.addGlobal(liveRule("Tag seeded", 1))
-	dir, _, err := CreateBackup(context.Background(), cfg, q.client(), GlobalBackupID)
+	dir, _, err := CreateBackup(context.Background(), cfg, q.client(), GlobalID)
 	if err != nil {
 		t.Fatal(err)
 	}

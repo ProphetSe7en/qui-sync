@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -21,6 +22,23 @@ import (
 // Must start with a letter or digit. Max 63 chars. Matches conservative
 // filesystem naming — cross-platform safe and plays well with git.
 var categoryRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
+// errGlobalFolder is the answer when an instance is given the folder
+// Global rules are shared in.
+var errGlobalFolder = errors.New("the folder name \"" + core.GlobalCategory + "\" is kept for Global rules: pick another one")
+
+// ruleSourceID reads the {id} of a path that takes an instance or the
+// Global rules, which go by name there.
+func ruleSourceID(s string) (int, error) {
+	if s == core.GlobalBackupName {
+		return core.GlobalID, nil
+	}
+	id, err := strconv.Atoi(s)
+	if err != nil || id <= 0 {
+		return 0, fmt.Errorf("invalid instance id %q", s)
+	}
+	return id, nil
+}
 
 // ---- config ----
 
@@ -42,6 +60,7 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 			"api_key_filename": keyFileName,
 		},
 		"export_instances":   cfg.ExportInstances,
+		"share_global_rules": cfg.ShareGlobalRules,
 		"strip_fields":       cfg.StripFields,
 		"backup_schedules":   cfg.BackupSchedules,
 		"backup_gitignored":  cfg.BackupGitignored,
@@ -165,20 +184,23 @@ type ruleDetail struct {
 
 func (s *Server) handleInstanceRules(w http.ResponseWriter, r *http.Request) {
 	cfg := s.getConfig()
-	idStr := r.PathValue("id")
-	instanceID, err := strconv.Atoi(idStr)
-	if err != nil || instanceID <= 0 {
-		writeErr(w, 400, fmt.Errorf("invalid instance id %q", idStr))
+	instanceID, err := ruleSourceID(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 400, err)
 		return
 	}
 	var inst core.ExportInstance
 	found := false
-	for _, in := range cfg.ExportInstances {
+	for _, in := range cfg.PublishSources() {
 		if in.QuiInstanceID == instanceID {
 			inst = in
 			found = true
 			break
 		}
+	}
+	if !found && instanceID == core.GlobalID {
+		writeErr(w, 404, fmt.Errorf("Global rules are not shared"))
+		return
 	}
 	if !found {
 		writeErr(w, 404, fmt.Errorf("instance %d not configured", instanceID))
@@ -190,7 +212,7 @@ func (s *Server) handleInstanceRules(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	rules, err := client.ListAutomations(r.Context(), instanceID)
+	rules, err := client.ListRules(r.Context(), instanceID)
 	if err != nil {
 		writeErr(w, 502, err)
 		return
@@ -471,6 +493,10 @@ func (s *Server) handleAddInstance(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Errorf("invalid category %q", req.Category))
 		return
 	}
+	if req.Category == core.GlobalCategory {
+		writeErr(w, 409, errGlobalFolder)
+		return
+	}
 
 	s.cfgWriteMu.Lock()
 	defer s.cfgWriteMu.Unlock()
@@ -591,6 +617,10 @@ func (s *Server) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 	oldCat := cfg.ExportInstances[targetIdx].Category
 	if oldCat == newCat {
 		writeJSON(w, 200, map[string]any{"category": newCat, "unchanged": true})
+		return
+	}
+	if newCat == core.GlobalCategory {
+		writeErr(w, 409, errGlobalFolder)
 		return
 	}
 
@@ -824,13 +854,14 @@ func (s *Server) handleListRules(w http.ResponseWriter, r *http.Request) {
 		rules []core.Automation
 		err   error
 	}
-	results := make([]fetchResult, len(cfg.ExportInstances))
+	sources := cfg.PublishSources()
+	results := make([]fetchResult, len(sources))
 	var wg sync.WaitGroup
-	for i, inst := range cfg.ExportInstances {
+	for i, inst := range sources {
 		wg.Add(1)
 		go func(i int, inst core.ExportInstance) {
 			defer wg.Done()
-			rs, err := client.ListAutomations(r.Context(), inst.QuiInstanceID)
+			rs, err := client.ListRules(r.Context(), inst.QuiInstanceID)
 			results[i] = fetchResult{inst: inst, rules: rs, err: err}
 		}(i, inst)
 	}
@@ -987,6 +1018,7 @@ func (s *Server) doExport(w http.ResponseWriter, r *http.Request, dryRun bool) {
 		"removed":       diff.Removed,
 		"moved":         diff.Moved,
 		"incoming":      diff.Incoming,
+		"notices":       diff.Notices,
 		"git_committed": gitCommitted,
 	})
 }
@@ -1147,7 +1179,7 @@ func (s *Server) handleTakeIncoming(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, it := range req.Items {
-		if it.InstanceID <= 0 || it.QuiID < 0 {
+		if !core.ValidTarget(it.InstanceID) || it.QuiID < 0 {
 			writeErr(w, 400, fmt.Errorf("invalid rule reference"))
 			return
 		}

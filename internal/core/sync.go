@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -50,6 +51,10 @@ type SyncPlan struct {
 	Rules            []SyncPlanRule    `json:"rules"`
 	Removed          []SyncPlanRemoved `json:"removed"`
 	Orphans          []SyncPlanOrphan  `json:"orphans"`
+	// GlobalUnavailable says why this Qui's Global rules cannot be used
+	// (an older Qui, or an API key limited to certain instances). Empty
+	// when they can, or when nothing in the plan needs them.
+	GlobalUnavailable string `json:"global_unavailable,omitempty"`
 }
 
 // SyncPlanRule describes what Apply would do with one repo rule.
@@ -64,6 +69,23 @@ type SyncPlanRule struct {
 	Action string `json:"action"`
 	// QuiRuleID is set when Action == update_existing.
 	QuiRuleID int `json:"qui_rule_id,omitempty"`
+	// QuiInstanceID is where the rule lives, or would be created: the
+	// plan's instance, or GlobalID.
+	QuiInstanceID int `json:"qui_instance_id"`
+	// SharedAsGlobal: the maintainer shares it as a Global rule.
+	SharedAsGlobal bool `json:"shared_as_global,omitempty"`
+	// MovedFrom is the rule's previous repo path, for the moved
+	// statuses.
+	MovedFrom string `json:"moved_from,omitempty"`
+	// SameGlobalID, with moved_to_global, is a Global rule the user
+	// already has under the same name. Moving theirs would make two.
+	SameGlobalID int `json:"same_global_id,omitempty"`
+	// SameGlobalSkips is true when that Global rule is set not to run on
+	// the plan's instance, so it cannot replace the rule there yet.
+	SameGlobalSkips bool `json:"same_global_skips,omitempty"`
+	// MaybeGlobal, with missing_in_qui: the Global rules cannot be read,
+	// so the user may have moved the rule there instead of deleting it.
+	MaybeGlobal bool `json:"maybe_global,omitempty"`
 	// LinkSuggestion explains how the auto-match arrived at the action.
 	LinkSuggestion SyncPlanSuggestion `json:"link_suggestion"`
 	// SortOrder and its source (repo vs user override).
@@ -113,6 +135,34 @@ const (
 	RuleStatusMissingInQui = "missing_in_qui"
 	// The stored customization cannot be read or applied.
 	RuleStatusNeedsReview = "needs_review"
+	// The maintainer moved the rule into the Global folder, and the
+	// user's copy is still on an instance. Nothing happens to either
+	// until the user picks ActionMoveToGlobal or ActionKeepInPlace.
+	RuleStatusMovedToGlobal = "moved_to_global"
+	// The other way around: the rule left the Global folder, and the
+	// user's copy is a Global rule.
+	RuleStatusMovedFromGlobal = "moved_from_global"
+	// The rule belongs among the Global rules, which this Qui or API key
+	// gives no access to.
+	RuleStatusGlobalUnavailable = "global_unavailable"
+)
+
+// Actions for a rule the maintainer moved to or from the Global folder.
+const (
+	// ActionDecide is what a plan shows for such a rule. It is never
+	// applied.
+	ActionDecide = "decide"
+	// ActionMoveToGlobal moves the user's rule to Global in Qui and
+	// follows the file there.
+	ActionMoveToGlobal = "move_to_global"
+	// ActionKeepInPlace follows the file from its new folder and leaves
+	// the rule where it is in Qui.
+	ActionKeepInPlace = "keep_in_place"
+	// ActionUseExistingGlobal is for a user who already has the Global
+	// rule, usually from another subscription to the same repo: their
+	// rule on the instance is turned off, and this subscription skips
+	// the repo's Global rule.
+	ActionUseExistingGlobal = "use_existing_global"
 )
 
 // SyncPlanSuggestion is the rationale the UI shows for the default pick.
@@ -129,6 +179,7 @@ type SyncPlanSuggestion struct {
 type SyncPlanOrphan struct {
 	QuiRuleID int    `json:"qui_rule_id"`
 	Name      string `json:"name"`
+	Global    bool   `json:"global,omitempty"`
 }
 
 // SyncPlanRemoved: a rule that this subscription previously applied,
@@ -172,7 +223,22 @@ type SyncPlanRemoved struct {
 	// the user has not re-enabled" from "we already deactivated but the
 	// user re-enabled it later" — the latter is left alone.
 	CurrentlyEnabled bool `json:"currently_enabled"`
+	// QuiInstanceID is where the rule lives: the plan's instance or
+	// GlobalID.
+	QuiInstanceID int `json:"qui_instance_id"`
+	// Hold explains why auto-sync leaves the rule alone for now. Empty
+	// when it does not.
+	Hold string `json:"hold,omitempty"`
 }
+
+// Values of SyncPlanRemoved.Hold.
+const (
+	// The repository has the same rule on the other side of the Global
+	// line. Turning this one off is left to the user.
+	RemovedHoldMoved = "moved"
+	// The Global rules cannot be read, and the rule is or may be there.
+	RemovedHoldGlobalUnknown = "global_unknown"
+)
 
 // ---- Apply types (client → server → client) ----
 
@@ -196,9 +262,18 @@ type SyncApplyRequest struct {
 }
 
 type SyncApplyDecision struct {
-	RepoPath          string `json:"repo_path"`
-	Action            string `json:"action"` // create_new | update_existing | skip
-	QuiRuleID         int    `json:"qui_rule_id,omitempty"`
+	RepoPath string `json:"repo_path"`
+	// Action: create_new | update_existing | skip, or for a rule the
+	// maintainer moved, move_to_global | keep_in_place |
+	// use_existing_global (with the Global rule in QuiRuleID).
+	Action    string `json:"action"`
+	QuiRuleID int    `json:"qui_rule_id,omitempty"`
+	// QuiInstanceID is the request's instance or GlobalID. 0 leaves it to
+	// qui-sync, which answers the same as the plan did.
+	QuiInstanceID int `json:"qui_instance_id,omitempty"`
+	// MovedFrom is required for move_to_global and keep_in_place: the
+	// repo path the rule had before.
+	MovedFrom         string `json:"moved_from,omitempty"`
 	SortOrderOverride *int   `json:"sort_order_override,omitempty"`
 	// AutoSync stages the auto-sync flag from the Plan view so a user
 	// who ticks Auto on a brand-new rule has it persist in one shot —
@@ -224,24 +299,15 @@ type SyncApplyResult struct {
 	// LeftAlone holds rules auto-sync did not update because they were
 	// changed in Qui after the plan was made.
 	LeftAlone []SyncApplyOutcome `json:"left_alone,omitempty"`
+	// Moved holds rules that were made Global rules in Qui, and Kept
+	// rules that stay where they are and follow the moved file.
+	Moved []SyncApplyOutcome `json:"moved,omitempty"`
+	Kept  []SyncApplyOutcome `json:"kept,omitempty"`
 	// Backup names the snapshot of the instance taken before this
 	// apply wrote anything. Empty when the apply had nothing to write.
 	Backup string `json:"backup,omitempty"`
-}
-
-// applyWillWrite reports whether a request can write to Qui: any
-// create or update decision, or a rule to deactivate. A request of
-// only skips changes local state and needs no backup.
-func applyWillWrite(req SyncApplyRequest) bool {
-	if len(req.DeactivateRemoved) > 0 {
-		return true
-	}
-	for _, d := range req.Decisions {
-		if d.Action == "create_new" || d.Action == "update_existing" {
-			return true
-		}
-	}
-	return false
+	// GlobalBackup is the same for the Global rules.
+	GlobalBackup string `json:"global_backup,omitempty"`
 }
 
 type SyncApplyOutcome struct {
@@ -249,10 +315,14 @@ type SyncApplyOutcome struct {
 	QuiRuleID int    `json:"qui_rule_id,omitempty"`
 	Name      string `json:"name"`
 	Error     string `json:"error,omitempty"`
+	// QuiInstanceID is where the rule lives: an instance or GlobalID.
+	QuiInstanceID int `json:"qui_instance_id,omitempty"`
 	// Conflict is non-nil ONLY for entries in SyncApplyResult.NeedsReview.
 	// Carries the customize-layer conflict details (schema bump vs patch
 	// failed) so the UI can render the right help copy.
 	Conflict *CustomizeConflict `json:"conflict,omitempty"`
+	// updated: a moved rule whose content was written as well.
+	updated bool
 }
 
 // CustomizeConflict mirrors customize.Conflict in API-facing form.
@@ -365,6 +435,7 @@ type repoRule struct {
 	Name      string
 	SortOrder int
 	Raw       []byte // full JSON as on disk
+	Global    bool   // in a folder marked as holding Global rules
 }
 
 // listRepoRules walks a subscription clone and parses every rule file.
@@ -422,6 +493,7 @@ func listRepoRules(cloneDir string) ([]repoRule, error) {
 		}
 		cat := entry.Name()
 		catDir := filepath.Join(cloneDir, cat)
+		global := isGlobalFolder(catDir)
 		files, err := os.ReadDir(catDir)
 		if err != nil {
 			return nil, err
@@ -477,6 +549,7 @@ func listRepoRules(cloneDir string) ([]repoRule, error) {
 				Name:      parsed.Name,
 				SortOrder: parsed.SortOrder,
 				Raw:       data,
+				Global:    global,
 			})
 		}
 	}
@@ -505,33 +578,68 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		return nil, fmt.Errorf("list repo rules: %w", err)
 	}
 
-	// Per-subscription category filter. Empty TargetCategory means "all
-	// categories"; a set value restricts Plan/Apply to rules in that one
-	// folder. Mirrors the auto-sync filter so manual + automated runs
-	// agree on scope.
-	if sub.TargetCategory != "" {
-		filtered := repoRules[:0]
-		for _, rr := range repoRules {
-			if rr.Category == sub.TargetCategory {
-				filtered = append(filtered, rr)
-			}
-		}
-		repoRules = filtered
-	}
-
 	liveRules, err := client.ListAutomations(ctx, instanceID)
 	if err != nil {
 		return nil, fmt.Errorf("list live automations: %w", err)
 	}
-	liveByID := map[int]Automation{}
-	liveByName := map[string]Automation{}
-	// Every live rule per name: Qui allows the same name twice, and a
-	// restore of two same-name rules brings both back.
-	sameName := map[string][]Automation{}
-	for _, r := range liveRules {
-		liveByID[r.ID] = r
-		liveByName[strings.TrimSpace(r.Name)] = r
-		sameName[strings.TrimSpace(r.Name)] = append(sameName[strings.TrimSpace(r.Name)], r)
+	// Global rules that cannot be read never stop the plan: the rules on
+	// the instance do not depend on them. Rules that do are held back
+	// with the reason.
+	globalRules, globalErr := client.ListGlobalAutomations(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	live := newLiveRules(instanceID, liveRules, globalRules)
+
+	stateDirty := false
+	// A rule the user moved to Global in Qui keeps its id there: follow
+	// it, for rules still in the repo and removed ones alike.
+	for repoPath, e := range sub.Rules {
+		if e.LinkedAction != "update_existing" || e.QuiInstanceID != instanceID || live.has(instanceID, e.QuiRuleID) {
+			continue
+		}
+		g, ok := live.get(GlobalID, e.QuiRuleID)
+		if !ok || !sameRuleAfterMove(g, repoPath, repoRules, e) {
+			continue
+		}
+		if state.FollowToGlobal(slug, repoPath, e.QuiRuleID) {
+			log.Printf("[sync] %s: Qui rule #%d was moved to Global; following it there", repoPath, e.QuiRuleID)
+			e.QuiInstanceID = GlobalID
+			stateDirty = true
+		}
+	}
+
+	// Rules the maintainer moved to or from the Global folder. Found
+	// before the folder filter: a subscription to one folder has to see
+	// where its rule went.
+	moves := findMoves(dir, repoRules, sub, instanceID, live, globalErr)
+	for _, m := range moves.settled {
+		if state.MoveRuleEntry(slug, m.from, m.to, instanceID) {
+			if m.target != 0 {
+				state.SetRuleTarget(slug, m.to, m.target)
+			}
+			log.Printf("[sync] %s is now %s in the repository; its settings follow", m.from, m.to)
+			stateDirty = true
+		}
+	}
+	if len(moves.settled) > 0 {
+		sub = state.SubscriptionSnapshot(slug)
+		if sub == nil {
+			return nil, fmt.Errorf("subscription %q not found", slug)
+		}
+	}
+
+	// Per-subscription category filter. Empty TargetCategory means "all
+	// categories"; a set value restricts Plan/Apply to rules in that one
+	// folder, and rules that left it for the Global folder.
+	if sub.TargetCategory != "" {
+		filtered := repoRules[:0]
+		for _, rr := range repoRules {
+			if rr.Category == sub.TargetCategory || fromCategory(sub.Rules[rr.RepoPath], sub.TargetCategory) || moves.open[rr.RepoPath] != "" {
+				filtered = append(filtered, rr)
+			}
+		}
+		repoRules = filtered
 	}
 
 	plan := &SyncPlan{
@@ -544,8 +652,8 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 	// link went dead must not be relinked onto one of these.
 	linkedLive := map[int]bool{}
 	for _, e := range sub.Rules {
-		if e != nil && e.LinkedAction == "update_existing" && (e.QuiInstanceID == instanceID || e.QuiInstanceID == 0) {
-			if _, ok := liveByID[e.QuiRuleID]; ok {
+		if e != nil && e.LinkedAction == "update_existing" && (entryInPlan(e, instanceID) || e.QuiInstanceID == 0) {
+			if _, ok := live.byID[e.QuiRuleID]; ok {
 				linkedLive[e.QuiRuleID] = true
 			}
 		}
@@ -565,7 +673,6 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		}
 	}
 
-	stateDirty := false
 	// Rules whose linked Qui rule is gone, by index in plan.Rules.
 	var needSuggestion []int
 	for _, rr := range repoRules {
@@ -579,9 +686,39 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		}
 
 		entry := sub.Rules[rr.RepoPath]
+		target := ruleTarget(rr, entry, instanceID)
+		pr.QuiInstanceID = target
+		pr.SharedAsGlobal = rr.Global
+
+		// 0) The maintainer moved this rule to or from the Global folder,
+		// and the user's rule in Qui is still where it was.
+		if from := moves.open[rr.RepoPath]; from != "" {
+			old := sub.Rules[from]
+			pr.Status = RuleStatusMovedToGlobal
+			if !rr.Global {
+				pr.Status = RuleStatusMovedFromGlobal
+			}
+			pr.Action = ActionDecide
+			pr.MovedFrom = from
+			pr.QuiRuleID = old.QuiRuleID
+			pr.QuiInstanceID = old.QuiInstanceID
+			pr.AutoSync = old.AutoSync
+			pr.Customizing = old.Customizing
+			pr.HasCustomization = customizationSlugs[rr.Slug]
+			pr.LinkSuggestion = SyncPlanSuggestion{MatchType: "state", QuiRuleID: old.QuiRuleID, Confidence: "high"}
+			usedLiveIDs[old.QuiRuleID] = true
+			if pr.Status == RuleStatusMovedToGlobal {
+				pr.SameGlobalID = sameGlobal(sub, live, rr.Name)
+				if g, ok := live.get(GlobalID, pr.SameGlobalID); ok {
+					pr.SameGlobalSkips = slices.Contains(g.ExcludedOn, instanceID)
+				}
+			}
+			plan.Rules = append(plan.Rules, pr)
+			continue
+		}
 
 		// 1) State remembers a decision from last plan/apply (includes skip).
-		if entry != nil && entry.LinkedAction != "" && entry.QuiInstanceID == instanceID {
+		if entry != nil && entry.LinkedAction != "" && entryInPlan(entry, instanceID) {
 			pr.Action = entry.LinkedAction
 			pr.QuiRuleID = entry.QuiRuleID
 			pr.LinkSuggestion = SyncPlanSuggestion{
@@ -609,8 +746,10 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 			if entry.QuiRuleID > 0 {
 				usedLiveIDs[entry.QuiRuleID] = true
 			}
-			if entry.LinkedAction == "update_existing" {
-				live, ok := liveByID[entry.QuiRuleID]
+			if entry.LinkedAction != "skip" && target == GlobalID && globalErr != nil {
+				pr.Status = RuleStatusGlobalUnavailable
+			} else if entry.LinkedAction == "update_existing" {
+				liveRule, ok := live.get(target, entry.QuiRuleID)
 				if !ok {
 					// The linked rule is gone. A rule with the same name
 					// and the content qui-sync last saw there is the same
@@ -620,7 +759,7 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 					// The suggestion is made after the loop, once every
 					// relink in this plan has claimed its rule.
 					name := strings.TrimSpace(rr.Name)
-					for _, cand := range sameName[name] {
+					for _, cand := range live.byName[target][name] {
 						if linkedLive[cand.ID] || usedLiveIDs[cand.ID] || entry.QuiHash == "" ||
 							ManagedRuleHash(cand.Raw, PreservedFieldsFor(entry)) != entry.QuiHash {
 							continue
@@ -630,7 +769,7 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 						}
 						log.Printf("[sync] %s: Qui rule #%d is gone; linked to #%d, the same rule under a new id", rr.RepoPath, entry.QuiRuleID, cand.ID)
 						stateDirty = true
-						live, ok = cand, true
+						liveRule, ok = cand, true
 						pr.QuiRuleID = cand.ID
 						pr.LinkSuggestion.QuiRuleID = cand.ID
 						pr.Relinked = true
@@ -648,8 +787,9 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 				}
 				if !ok {
 					pr.Status = RuleStatusMissingInQui
+					pr.MaybeGlobal = target != GlobalID && globalErr != nil && !errors.Is(globalErr, ErrGlobalRulesUnsupported)
 				} else {
-					if ruleStatus(cfg, state, slug, rr, entry, live.Raw, &pr) {
+					if ruleStatus(cfg, state, slug, rr, entry, liveRule.Raw, &pr) {
 						stateDirty = true
 					}
 				}
@@ -658,16 +798,26 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 			continue
 		}
 
+		// A new rule for a Global list this Qui does not give access to.
+		// The user can put it on the instance instead.
+		if target == GlobalID && globalErr != nil {
+			pr.Action = "create_new"
+			pr.Status = RuleStatusGlobalUnavailable
+			pr.LinkSuggestion = SyncPlanSuggestion{MatchType: "none", Confidence: "high"}
+			plan.Rules = append(plan.Rules, pr)
+			continue
+		}
+
 		// 2) Auto-match by exact name against live Qui rules.
-		if live, ok := liveByName[strings.TrimSpace(rr.Name)]; ok && !usedLiveIDs[live.ID] {
+		if match, ok := live.lastNamed(target, rr.Name); ok && !usedLiveIDs[match.ID] {
 			pr.Action = "update_existing"
-			pr.QuiRuleID = live.ID
+			pr.QuiRuleID = match.ID
 			pr.LinkSuggestion = SyncPlanSuggestion{
 				MatchType:  "name",
-				QuiRuleID:  live.ID,
+				QuiRuleID:  match.ID,
 				Confidence: "medium",
 			}
-			usedLiveIDs[live.ID] = true
+			usedLiveIDs[match.ID] = true
 			plan.Rules = append(plan.Rules, pr)
 			continue
 		}
@@ -688,7 +838,7 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 	// same-name rule that nothing links to and nothing in this plan
 	// claimed. Linking it is the user's call.
 	for _, i := range needSuggestion {
-		for _, cand := range sameName[strings.TrimSpace(plan.Rules[i].Name)] {
+		for _, cand := range live.byName[plan.Rules[i].QuiInstanceID][strings.TrimSpace(plan.Rules[i].Name)] {
 			if linkedLive[cand.ID] || usedLiveIDs[cand.ID] {
 				continue
 			}
@@ -704,6 +854,8 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 	// and qui-sync owes them visibility (and optionally an automatic
 	// deactivate) on the rule's disappearance.
 	//
+	// A rule shown as moved above is not listed here as well.
+	//
 	// repoRules has already been filtered by TargetCategory above, so
 	// the join here is naturally scoped to the subscription's apply
 	// scope. State entries for other categories are silently ignored —
@@ -711,6 +863,9 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 	repoByPath := map[string]bool{}
 	for _, rr := range repoRules {
 		repoByPath[rr.RepoPath] = true
+	}
+	for _, from := range moves.open {
+		repoByPath[from] = true
 	}
 	for repoPath, entry := range sub.Rules {
 		if entry == nil {
@@ -734,7 +889,7 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 			if slash >= 0 {
 				cat = repoPath[:slash]
 			}
-			if cat != sub.TargetCategory {
+			if cat != sub.TargetCategory && !fromCategory(entry, sub.TargetCategory) {
 				continue
 			}
 		}
@@ -742,8 +897,20 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		// switched targets at some point. Auto-sync only touches the
 		// configured target instance; surfacing other-instance entries
 		// would imply we'd act on them, which we won't.
-		if entry.QuiInstanceID != 0 && entry.QuiInstanceID != instanceID {
+		if entry.QuiInstanceID != 0 && !entryInPlan(entry, instanceID) {
 			continue
+		}
+		where := instanceID
+		if entry.QuiInstanceID == GlobalID {
+			where = GlobalID
+		}
+		_, alive := live.get(where, entry.QuiRuleID)
+		hold := ""
+		switch {
+		case moves.alsoMoved[repoPath]:
+			hold = RemovedHoldMoved
+		case where == GlobalID && globalErr != nil, !alive && globalErr != nil && !errors.Is(globalErr, ErrGlobalRulesUnsupported):
+			hold = RemovedHoldGlobalUnknown
 		}
 		// Look up the live Qui state. If the rule no longer exists in
 		// Qui (user deleted it themselves), there's nothing left to
@@ -753,8 +920,8 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		// The linked rule may be gone only because a restore from
 		// backup created it again under a new id: follow it, as for
 		// rules still in the repo, so it can still be switched off.
-		if _, ok := liveByID[entry.QuiRuleID]; !ok && entry.LinkedAction == "update_existing" && entry.QuiHash != "" {
-			for _, cand := range liveRules {
+		if !alive && entry.LinkedAction == "update_existing" && entry.QuiHash != "" {
+			for _, cand := range live.in[where] {
 				if linkedLive[cand.ID] || usedLiveIDs[cand.ID] ||
 					ManagedRuleHash(cand.Raw, PreservedFieldsFor(entry)) != entry.QuiHash {
 					continue
@@ -763,13 +930,16 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 					log.Printf("[sync] %s: Qui rule #%d is gone; linked to #%d, the same rule under a new id", repoPath, entry.QuiRuleID, cand.ID)
 					stateDirty = true
 					entry.QuiRuleID = cand.ID
+					if hold == RemovedHoldGlobalUnknown {
+						hold = ""
+					}
 				}
 				break
 			}
 		}
 		var liveEnabled bool
-		if live, ok := liveByID[entry.QuiRuleID]; ok {
-			liveEnabled = live.Enabled
+		if l, ok := live.get(where, entry.QuiRuleID); ok {
+			liveEnabled = l.Enabled
 			// Claim the live rule so the Orphans loop below doesn't
 			// also list it. Without this, a maintainer-removed rule
 			// shows up in BOTH "Removed by maintainer" AND "Rules
@@ -794,6 +964,8 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 			AutoSync:           entry.AutoSync,
 			AlreadyDeactivated: entry.DeactivatedBecauseRemoved,
 			CurrentlyEnabled:   liveEnabled,
+			QuiInstanceID:      where,
+			Hold:               hold,
 		})
 	}
 	// Backfill LastName from live Qui rules (we have liveByID; the
@@ -801,8 +973,8 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 	// fall back to the slug for human readability.
 	for i := range plan.Removed {
 		if rem := plan.Removed[i]; rem.QuiRuleID > 0 {
-			if live, ok := liveByID[rem.QuiRuleID]; ok {
-				plan.Removed[i].LastName = live.Name
+			if l, ok := live.get(rem.QuiInstanceID, rem.QuiRuleID); ok {
+				plan.Removed[i].LastName = l.Name
 			}
 		}
 		if plan.Removed[i].LastName == "" {
@@ -811,12 +983,31 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 	}
 
 	// Orphans: live rules not claimed by any repo rule.
-	for _, live := range liveRules {
-		if !usedLiveIDs[live.ID] {
+	for _, l := range liveRules {
+		if !usedLiveIDs[l.ID] {
 			plan.Orphans = append(plan.Orphans, SyncPlanOrphan{
-				QuiRuleID: live.ID,
-				Name:      live.Name,
+				QuiRuleID: l.ID,
+				Name:      l.Name,
 			})
+		}
+	}
+	// The user's own Global rules are only worth listing when the plan
+	// has to do with Global rules at all.
+	usesGlobal := false
+	for _, pr := range plan.Rules {
+		usesGlobal = usesGlobal || pr.SharedAsGlobal || pr.MaybeGlobal || pr.QuiInstanceID == GlobalID
+	}
+	for _, rem := range plan.Removed {
+		usesGlobal = usesGlobal || rem.QuiInstanceID == GlobalID
+	}
+	if usesGlobal {
+		if globalErr != nil {
+			plan.GlobalUnavailable = globalErr.Error()
+		}
+		for _, g := range globalRules {
+			if !usedLiveIDs[g.ID] {
+				plan.Orphans = append(plan.Orphans, SyncPlanOrphan{QuiRuleID: g.ID, Name: g.Name, Global: true})
+			}
 		}
 	}
 
@@ -866,6 +1057,34 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 		repoByPath[rr.RepoPath] = rr
 	}
 
+	sub := state.SubscriptionSnapshot(slug)
+	target := make([]int, len(req.Decisions))
+	// Where this request writes, to back up those rules first. Moving a
+	// rule to Global takes it off the instance, so both count.
+	writes := map[int]bool{}
+	needGlobal := false
+	for i, d := range req.Decisions {
+		target[i] = d.QuiInstanceID
+		if target[i] == 0 {
+			target[i] = ruleTarget(repoByPath[d.RepoPath], sub.Rules[d.RepoPath], req.QuiInstanceID)
+		}
+		switch d.Action {
+		case "create_new", "update_existing":
+			writes[target[i]] = true
+		case ActionMoveToGlobal:
+			writes[req.QuiInstanceID], writes[GlobalID] = true, true
+		case ActionUseExistingGlobal:
+			writes[req.QuiInstanceID] = true
+			needGlobal = true
+		}
+	}
+	for _, repoPath := range req.DeactivateRemoved {
+		writes[removedWhere(sub.Rules[repoPath], req.QuiInstanceID)] = true
+	}
+	// A removed rule that is not on the instance may have been moved to
+	// Global since the plan, which is not the same as gone.
+	needGlobal = needGlobal || writes[GlobalID] || len(req.DeactivateRemoved) > 0
+
 	// Qui's API exposes only the list endpoint (GET /api/instances/{id}
 	// /automations) — there is no single-rule GET. Fetch the whole list
 	// once at apply-start and index by rule ID so every "update_existing"
@@ -875,10 +1094,14 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 	if err != nil {
 		return nil, fmt.Errorf("list live automations: %w", err)
 	}
-	liveByID := make(map[int]json.RawMessage, len(liveList))
-	for _, a := range liveList {
-		liveByID[a.ID] = a.Raw
+	// When the Global rules cannot be read, only the rules that need them
+	// fail, each with the reason.
+	var globalList []Automation
+	var globalErr error
+	if needGlobal {
+		globalList, globalErr = client.ListGlobalAutomations(ctx)
 	}
+	live := newLiveRules(req.QuiInstanceID, liveList, globalList)
 
 	result := &SyncApplyResult{}
 
@@ -886,15 +1109,25 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 	// fetched, so the snapshot is exactly what the writes start from.
 	// No backup, no writes: the caller gets an error and Qui is
 	// untouched.
-	if applyWillWrite(req) {
+	if writes[req.QuiInstanceID] {
 		name, err := BackupBeforeWrite(ctx, cfg, req.QuiInstanceID, liveList, BackupKindBeforeSync)
 		if err != nil {
 			return nil, fmt.Errorf("backup before sync failed, nothing was changed in Qui: %w", err)
 		}
 		result.Backup = name
 	}
+	// With no Global rules yet there is nothing to lose, and an empty
+	// snapshot would only look like a broken backup.
+	if writes[GlobalID] && len(globalList) > 0 {
+		name, err := BackupBeforeWrite(ctx, cfg, GlobalID, globalList, BackupKindBeforeSync)
+		if err != nil {
+			return nil, fmt.Errorf("backup of the Global rules before sync failed, nothing was changed in Qui: %w", err)
+		}
+		result.GlobalBackup = name
+	}
 
-	for _, d := range req.Decisions {
+	for i, d := range req.Decisions {
+		target := target[i]
 		rr, ok := repoByPath[d.RepoPath]
 		if !ok {
 			result.Failed = append(result.Failed, SyncApplyOutcome{
@@ -904,12 +1137,31 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 			continue
 		}
 
-		out := SyncApplyOutcome{RepoPath: d.RepoPath, Name: rr.Name}
+		out := SyncApplyOutcome{RepoPath: d.RepoPath, Name: rr.Name, QuiInstanceID: target}
+		if target != req.QuiInstanceID && target != GlobalID {
+			out.Error = fmt.Sprintf("this sync is for instance %d, not %d", req.QuiInstanceID, target)
+			result.Failed = append(result.Failed, out)
+			continue
+		}
+		// A rule becomes Global only because the maintainer shares it
+		// that way, or because the user moved it there.
+		if target == GlobalID && !rr.Global {
+			if e := sub.Rules[d.RepoPath]; e == nil || e.QuiInstanceID != GlobalID {
+				out.Error = "this rule is not shared as a Global rule"
+				result.Failed = append(result.Failed, out)
+				continue
+			}
+		}
+		if globalErr != nil && (d.Action == ActionMoveToGlobal || d.Action == ActionUseExistingGlobal || target == GlobalID && d.Action != "skip" && d.Action != ActionKeepInPlace) {
+			out.Error = "Global rules: " + globalErr.Error()
+			result.Failed = append(result.Failed, out)
+			continue
+		}
 
 		// Auto-sync decided from a plan made before its pull, which can
 		// take minutes. If the user has since turned Auto off, skipped
 		// the rule or linked it elsewhere, that choice wins.
-		if req.OnlyIfUnchangedInQui && staleAutoDecision(state, slug, req, d) {
+		if req.OnlyIfUnchangedInQui && staleAutoDecision(state, slug, req, d, target) {
 			log.Printf("[auto-sync] %s: the rule's settings changed during this run; left for the next one", d.RepoPath)
 			continue
 		}
@@ -917,7 +1169,7 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 		switch d.Action {
 		case "skip":
 			// Remember the skip for future plans.
-			state.SetRuleDecision(slug, d.RepoPath, req.QuiInstanceID, 0, "skip", nil)
+			state.SetRuleDecision(slug, d.RepoPath, target, 0, "skip", nil)
 			out.QuiRuleID = 0
 			result.Skipped = append(result.Skipped, out)
 
@@ -926,8 +1178,8 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 			// created this rule still says create. Creating it again
 			// would leave the first copy behind unlinked.
 			if sub := state.SubscriptionSnapshot(slug); sub != nil {
-				if e := sub.Rules[d.RepoPath]; e != nil && e.LinkedAction == "update_existing" && e.QuiInstanceID == req.QuiInstanceID {
-					if _, live := liveByID[e.QuiRuleID]; live {
+				if e := sub.Rules[d.RepoPath]; e != nil && e.LinkedAction == "update_existing" && e.QuiInstanceID == target {
+					if live.has(target, e.QuiRuleID) {
 						out.QuiRuleID = e.QuiRuleID
 						out.Error = fmt.Sprintf("already created in Qui (rule #%d) since this plan was made; plan again to see it", e.QuiRuleID)
 						result.Failed = append(result.Failed, out)
@@ -941,14 +1193,14 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 				result.Failed = append(result.Failed, out)
 				continue
 			}
-			ruleID, err := client.CreateAutomation(ctx, req.QuiInstanceID, payload)
+			ruleID, err := client.CreateRule(ctx, target, payload)
 			if err != nil {
 				out.Error = err.Error()
 				result.Failed = append(result.Failed, out)
 				continue
 			}
 			out.QuiRuleID = ruleID
-			state.SetRuleDecision(slug, d.RepoPath, req.QuiInstanceID, ruleID, "update_existing", d.SortOrderOverride)
+			state.SetRuleDecision(slug, d.RepoPath, target, ruleID, "update_existing", d.SortOrderOverride)
 			state.RecordApply(slug, d.RepoPath, ruleID, sha256String(rr.Raw))
 			state.RecordApplyInput(slug, d.RepoPath, applyInputHash(rr.Raw, d.SortOrderOverride))
 			// Always persist the auto-sync flag — both true AND false
@@ -976,89 +1228,37 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 				result.Failed = append(result.Failed, out)
 				continue
 			}
-			liveRaw, ok := liveByID[d.QuiRuleID]
+			out.QuiRuleID = d.QuiRuleID
+			liveRule, ok := live.get(target, d.QuiRuleID)
 			if !ok {
-				out.QuiRuleID = d.QuiRuleID
-				out.Error = fmt.Sprintf("rule #%d no longer exists in Qui instance %d: it may have been deleted in Qui since the plan was built", d.QuiRuleID, req.QuiInstanceID)
+				where := fmt.Sprintf("in Qui instance %d", target)
+				if target == GlobalID {
+					where = "among the Global rules in Qui"
+				}
+				out.Error = fmt.Sprintf("rule #%d no longer exists %s: it may have been deleted in Qui since the plan was built", d.QuiRuleID, where)
 				result.Failed = append(result.Failed, out)
 				continue
 			}
 			entry := state.SubscriptionSnapshot(slug).Rules[d.RepoPath]
 			preserve := PreservedFieldsFor(entry)
 			if req.OnlyIfUnchangedInQui && entry != nil && entry.QuiHash != "" &&
-				ManagedRuleHash(liveRaw, preserve) != entry.QuiHash {
-				out.QuiRuleID = d.QuiRuleID
+				ManagedRuleHash(liveRule.Raw, preserve) != entry.QuiHash {
 				result.LeftAlone = append(result.LeftAlone, out)
 				continue
 			}
-
-			// Layer 2 (customize) — if a personal customization exists
-			// for this rule, apply it to the upstream baseline BEFORE
-			// the consumer-field preservation pass that buildUpdatePayload
-			// performs. The full ordering:
-			//   upstream → apply customize-diff → preserve auto-fields → PUT
-			// A conflict (schema bump, patch failed) routes the rule to
-			// NeedsReview instead of pushing a broken merge. An UNREADABLE
-			// stored customization (future format-version, corrupted file)
-			// is ALSO treated as needs-review (kind=version_unsupported)
-			// rather than Failed — the actionable remedy is the same
-			// (Re-capture / Drop), not "retry the sync".
-			//
-			// The per-(sub, slug) save lock is held around Load+Apply so a
-			// concurrent toggle-OFF (which deletes the file via
-			// customize.DeleteLocked) can't race between our Load and
-			// our Apply, producing an apply against a customization
-			// the user just deleted. Holding the lock for the read+
-			// compute window is the same pattern handleCaptureCustomization
-			// uses for compute+save.
-			out.QuiRuleID = d.QuiRuleID
-			upstreamForLayer3, conflict, err := effectiveUpstream(cfg, slug, rr)
-			if err != nil {
-				out.Error = err.Error()
-				result.Failed = append(result.Failed, out)
-				continue
-			}
-			if conflict != nil {
-				out.Conflict = conflict
+			if updateLinkedRule(ctx, cfg, client, state, slug, rr, target, liveRule.Raw, d, &out) {
+				result.Updated = append(result.Updated, out)
+			} else if out.Conflict != nil {
 				result.NeedsReview = append(result.NeedsReview, out)
-				continue
+			} else {
+				result.Failed = append(result.Failed, out)
 			}
 
-			// Pass the customize-merged upstream to Layer 3 so the
-			// preserve-fields pass uses our effective baseline, not the
-			// raw upstream. When no customization exists this is a no-op
-			// (upstreamForLayer3 == rr.Raw).
-			rrForLayer3 := rr
-			rrForLayer3.Raw = upstreamForLayer3
-			payload, err := buildUpdatePayload(rrForLayer3, liveRaw, preserve, d.SortOrderOverride)
-			if err != nil {
-				out.QuiRuleID = d.QuiRuleID
+		case ActionMoveToGlobal, ActionKeepInPlace, ActionUseExistingGlobal:
+			if err := followMovedFile(ctx, cfg, client, state, slug, req.QuiInstanceID, rr, live, inRepo(repoByPath, d.MovedFrom), d, &out, result); err != nil {
 				out.Error = err.Error()
 				result.Failed = append(result.Failed, out)
-				continue
 			}
-			if err := client.UpdateAutomation(ctx, req.QuiInstanceID, d.QuiRuleID, payload); err != nil {
-				out.QuiRuleID = d.QuiRuleID
-				out.Error = err.Error()
-				result.Failed = append(result.Failed, out)
-				continue
-			}
-			out.QuiRuleID = d.QuiRuleID
-			state.SetRuleDecision(slug, d.RepoPath, req.QuiInstanceID, d.QuiRuleID, "update_existing", d.SortOrderOverride)
-			state.RecordApply(slug, d.RepoPath, d.QuiRuleID, sha256String(rr.Raw))
-			state.RecordApplyInput(slug, d.RepoPath, applyInputHash(upstreamForLayer3, d.SortOrderOverride))
-			// The Qui baseline still describes the rule before this
-			// write; recordQuiHashes sets the new one at the end. Until
-			// then there is none, so a state saved partway (after a
-			// create below) cannot show this rule as changed in Qui.
-			state.SetRuleQuiHash(slug, d.RepoPath, "", nil)
-			// Always persist (see create_new branch comment).
-			state.SetRuleAutoSync(slug, d.RepoPath, d.AutoSync)
-			// Clear the "deactivated by qui-sync" marker — see create_new
-			// branch. Symmetric: a re-apply of any kind brings the rule
-			// back to a normal live state.
-			state.ClearDeactivatedBecauseRemoved(slug, d.RepoPath)
-			result.Updated = append(result.Updated, out)
 
 		default:
 			out.Error = "invalid action: " + d.Action
@@ -1075,7 +1275,14 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 	if len(req.DeactivateRemoved) > 0 {
 		// Snapshot live state once so deactivate doesn't issue N list
 		// requests when called from a UI batch.
-		freshList, listErr := client.ListAutomations(ctx, req.QuiInstanceID)
+		var freshList, freshGlobal []Automation
+		var listErr error
+		if writes[req.QuiInstanceID] {
+			freshList, listErr = client.ListAutomations(ctx, req.QuiInstanceID)
+		}
+		if needGlobal && globalErr == nil {
+			freshGlobal, globalErr = client.ListGlobalAutomations(ctx)
+		}
 		if listErr != nil {
 			// A transient Qui API failure here used to silently fall
 			// through with an empty freshByID, which made EVERY entry
@@ -1093,16 +1300,13 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 			}
 			// The rules updated above still need their new baseline,
 			// or they would look changed in Qui on the next plan.
-			recordQuiHashes(ctx, client, state, slug, req.QuiInstanceID, result)
+			recordQuiHashes(ctx, client, state, slug, result)
 			if err := state.Save(cfg.Paths().State); err != nil {
 				return result, fmt.Errorf("save state: %w", err)
 			}
 			return result, nil
 		}
-		freshByID := map[int]Automation{}
-		for _, a := range freshList {
-			freshByID[a.ID] = a
-		}
+		fresh := newLiveRules(req.QuiInstanceID, freshList, freshGlobal)
 		subSnap := state.SubscriptionSnapshot(slug)
 		for _, repoPath := range req.DeactivateRemoved {
 			entry := subSnap.Rules[repoPath]
@@ -1115,7 +1319,27 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 				continue
 			}
 			out.QuiRuleID = entry.QuiRuleID
-			live, ok := freshByID[entry.QuiRuleID]
+			where := removedWhere(entry, req.QuiInstanceID)
+			out.QuiInstanceID = where
+			if where == GlobalID && globalErr != nil {
+				// Unreadable is not gone: leave the marker unset, so the
+				// rule is turned off once it can be reached.
+				out.Error = "Global rules: " + globalErr.Error()
+				result.Failed = append(result.Failed, out)
+				continue
+			}
+			live, ok := fresh.get(where, entry.QuiRuleID)
+			if !ok && where != GlobalID {
+				if fresh.has(GlobalID, entry.QuiRuleID) {
+					out.Error = "the rule was moved to Global in Qui; plan again"
+				} else if globalErr != nil && !errors.Is(globalErr, ErrGlobalRulesUnsupported) {
+					out.Error = "the rule is not on the instance, and it may be a Global rule now: " + globalErr.Error()
+				}
+				if out.Error != "" {
+					result.Failed = append(result.Failed, out)
+					continue
+				}
+			}
 			if !ok {
 				// Rule is gone from Qui already (user deleted manually).
 				// Mark deactivated in state so it stops appearing in
@@ -1137,21 +1361,7 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 				result.Deactivated = append(result.Deactivated, out)
 				continue
 			}
-			// Decode raw → flip enabled → PUT.
-			var data map[string]any
-			if err := json.Unmarshal(live.Raw, &data); err != nil {
-				out.Error = "decode rule: " + err.Error()
-				result.Failed = append(result.Failed, out)
-				continue
-			}
-			data["enabled"] = false
-			payload, err := json.Marshal(data)
-			if err != nil {
-				out.Error = "encode rule: " + err.Error()
-				result.Failed = append(result.Failed, out)
-				continue
-			}
-			if err := client.UpdateAutomation(ctx, req.QuiInstanceID, entry.QuiRuleID, payload); err != nil {
+			if err := turnOffRule(ctx, client, where, live); err != nil {
 				out.Error = err.Error()
 				result.Failed = append(result.Failed, out)
 				continue
@@ -1161,7 +1371,7 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 		}
 	}
 
-	recordQuiHashes(ctx, client, state, slug, req.QuiInstanceID, result)
+	recordQuiHashes(ctx, client, state, slug, result)
 
 	if err := state.Save(cfg.Paths().State); err != nil {
 		return result, fmt.Errorf("save state: %w", err)
@@ -1169,11 +1379,32 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 	return result, nil
 }
 
+// turnOffRule writes a rule back to Qui switched off and otherwise
+// unchanged.
+func turnOffRule(ctx context.Context, client *QuiClient, where int, rule Automation) error {
+	var data map[string]any
+	if err := json.Unmarshal(rule.Raw, &data); err != nil {
+		return fmt.Errorf("decode rule: %w", err)
+	}
+	data["enabled"] = false
+	if where == GlobalID {
+		// Qui refuses a Global rule with fields it sets itself.
+		for _, k := range payloadStripFields {
+			delete(data, k)
+		}
+	}
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("encode rule: %w", err)
+	}
+	return client.UpdateRule(ctx, where, rule.ID, payload)
+}
+
 // staleAutoDecision reports whether the rule's current state no longer
 // allows the write auto-sync planned: Auto off, skipped, or linked to
 // another Qui rule. A rule with no state yet (a new rule auto-sync
 // creates) is allowed only to be created.
-func staleAutoDecision(state *ConsumerState, slug string, req SyncApplyRequest, d SyncApplyDecision) bool {
+func staleAutoDecision(state *ConsumerState, slug string, req SyncApplyRequest, d SyncApplyDecision, target int) bool {
 	sub := state.SubscriptionSnapshot(slug)
 	if sub == nil {
 		return true
@@ -1181,8 +1412,12 @@ func staleAutoDecision(state *ConsumerState, slug string, req SyncApplyRequest, 
 	e := sub.Rules[d.RepoPath]
 	// An entry for another instance says nothing about this one (the
 	// subscription's target was changed): as if there were no state.
-	if e == nil || e.LinkedAction == "" || (e.QuiInstanceID != 0 && e.QuiInstanceID != req.QuiInstanceID) {
+	if e == nil || e.LinkedAction == "" || (e.QuiInstanceID != 0 && !entryInPlan(e, req.QuiInstanceID)) {
 		return d.Action != "create_new"
+	}
+	// Moved to Global, or put on the instance, since the plan.
+	if e.QuiInstanceID != 0 && e.QuiInstanceID != target {
+		return true
 	}
 	if e.LinkedAction == "skip" || !e.AutoSync {
 		return true
@@ -1201,22 +1436,33 @@ func staleAutoDecision(state *ConsumerState, slug string, req SyncApplyRequest, 
 // slightly different form than it was sent. When the list fails the
 // baselines are cleared; the next auto-sync run sets them again from a
 // rule nobody has touched yet.
-func recordQuiHashes(ctx context.Context, client *QuiClient, state *ConsumerState, slug string, instanceID int, result *SyncApplyResult) {
+func recordQuiHashes(ctx context.Context, client *QuiClient, state *ConsumerState, slug string, result *SyncApplyResult) {
 	written := append(append([]SyncApplyOutcome{}, result.Created...), result.Updated...)
-	if len(written) == 0 {
-		return
+	for _, o := range result.Moved {
+		// A moved rule whose content was left as the user had it keeps
+		// the baseline it has: that is what shows it as changed in Qui.
+		if o.updated {
+			written = append(written, o)
+		}
 	}
-	liveByID := map[int]json.RawMessage{}
-	if list, err := client.ListAutomations(ctx, instanceID); err == nil {
-		for _, a := range list {
-			liveByID[a.ID] = a.Raw
+	listed := map[int]map[int]json.RawMessage{}
+	for _, o := range written {
+		if listed[o.QuiInstanceID] != nil {
+			continue
+		}
+		byID := map[int]json.RawMessage{}
+		listed[o.QuiInstanceID] = byID
+		if list, err := client.ListRules(ctx, o.QuiInstanceID); err == nil {
+			for _, a := range list {
+				byID[a.ID] = a.Raw
+			}
 		}
 	}
 	sub := state.SubscriptionSnapshot(slug)
 	for _, o := range written {
 		hash := ""
 		var sortOrder *int
-		if raw, ok := liveByID[o.QuiRuleID]; ok && sub != nil {
+		if raw, ok := listed[o.QuiInstanceID][o.QuiRuleID]; ok && sub != nil {
 			hash = ManagedRuleHash(raw, PreservedFieldsFor(sub.Rules[o.RepoPath]))
 			sortOrder = RuleSortOrder(raw)
 		}
@@ -1252,6 +1498,9 @@ func ManagedRuleHash(raw []byte, preserve []string) string {
 	// Qui renumbers sortOrder on every rule when the user reorders
 	// them; that is tracked on its own (QuiSortOrder).
 	delete(obj, "sortOrder")
+	for _, k := range neverFromRepo {
+		delete(obj, k)
+	}
 	out, err := json.Marshal(obj)
 	if err != nil {
 		return ""
@@ -1459,6 +1708,9 @@ func buildCreatePayload(rr repoRule, sortOverride *int) (json.RawMessage, error)
 	for _, k := range payloadStripFields {
 		delete(obj, k)
 	}
+	for _, k := range neverFromRepo {
+		delete(obj, k)
+	}
 	// Start all created rules disabled so the user reviews in Qui first.
 	obj["enabled"] = false
 	if sortOverride != nil {
@@ -1476,6 +1728,11 @@ var repoOwnedFields = []string{"name", "conditions", "sortOrder"}
 // payloadStripFields are server-assigned or qui-sync-only fields that
 // never go into a PUT body.
 var payloadStripFields = []string{"id", "instanceId", "_slug", "_description", "createdAt", "updatedAt"}
+
+// neverFromRepo are fields of a Global rule that are about the user's own
+// Qui: which of their instances it runs on, and the list Qui works out of
+// instances it cannot run on. A repo file never sets them.
+var neverFromRepo = []string{"instanceSelection", "willNotRunOn"}
 
 // buildUpdatePayload builds the PUT body for an existing rule.
 //
@@ -1507,6 +1764,9 @@ func buildUpdatePayload(rr repoRule, liveRaw json.RawMessage, preserveFields []s
 		return nil, fmt.Errorf("parse live rule: not an object")
 	}
 
+	for _, k := range neverFromRepo {
+		delete(repo, k)
+	}
 	preserved := make(map[string]bool, len(preserveFields))
 	for _, f := range preserveFields {
 		preserved[f] = true

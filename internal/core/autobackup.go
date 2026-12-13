@@ -137,7 +137,7 @@ func BackupBeforeWrite(ctx context.Context, cfg *Config, instanceID int, rules [
 	if kind == BackupKindScheduled {
 		return "", fmt.Errorf("BackupBeforeWrite needs an automatic kind")
 	}
-	if instanceID <= 0 && instanceID != GlobalBackupID {
+	if instanceID <= 0 && instanceID != GlobalID {
 		return "", fmt.Errorf("invalid instance id %d", instanceID)
 	}
 	mu := lockForInstanceBackup(instanceID)

@@ -26,13 +26,9 @@ func compactLayoutCfg(t *testing.T) *Config {
 	}
 }
 
-// TestEnsureBackupGitignore_CompactCoversBothPaths is the regression
-// test for the TRaSH-/qui_workflows soak finding (2026-05-23): with
-// the toggle on, per-rule export backups at `backups/` were still
-// being pushed to GitHub because EnsureBackupGitignore only ignored
-// `backups-full/`. The fix extends the same toggle to cover both
-// backup paths so a single "Hide backups from GitHub" check actually
-// stops both kinds.
+// TestEnsureBackupGitignore_CompactCoversBothPaths checks that the one
+// "Hide backups from GitHub" toggle covers both the full backups in
+// `backups-full/` and the per-rule export backups in `backups/`.
 func TestEnsureBackupGitignore_CompactCoversBothPaths(t *testing.T) {
 	cfg := compactLayoutCfg(t)
 	if err := EnsureBackupGitignore(cfg); err != nil {

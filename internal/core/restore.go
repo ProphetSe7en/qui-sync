@@ -64,7 +64,7 @@ func (r *RestoreResult) fail(rule string, err error) {
 }
 
 // RestoreBackup writes the rules of one snapshot into a Qui instance, or
-// the Global rules when both ids are GlobalBackupID. A Global snapshot
+// the Global rules when both ids are GlobalID. A Global snapshot
 // cannot go into an instance or the other way around.
 //
 // A rule that still exists in the target is replaced (by id when
@@ -80,7 +80,7 @@ func RestoreBackup(ctx context.Context, cfg *Config, client *QuiClient, sourceIn
 	if !ValidBackupName(name) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidBackupName, name)
 	}
-	global := sourceInstanceID == GlobalBackupID && targetInstanceID == GlobalBackupID
+	global := sourceInstanceID == GlobalID && targetInstanceID == GlobalID
 	if !global && (sourceInstanceID <= 0 || targetInstanceID <= 0) {
 		return nil, fmt.Errorf("%w: invalid instance id", ErrInvalidBackupName)
 	}

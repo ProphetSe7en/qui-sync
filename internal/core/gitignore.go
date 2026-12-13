@@ -25,9 +25,7 @@ const backupGitignoreComment = "# qui-sync: hide full-instance backups from GitH
 // perRuleBackupGitignoreComment pairs with the "backups/" entry that
 // hides per-rule export backups (the files backupFile() drops into
 // paths.Backups when a rule is modified/replaced during Export).
-// These accumulate on every Export and were not covered by the
-// original toggle — TRaSH-/qui_workflows on GitHub had 5+ such files
-// at the .gitignore-extended bug-fix date despite the toggle being on.
+// These accumulate on every Export, so the toggle has to cover them too.
 const perRuleBackupGitignoreComment = "# qui-sync: hide per-rule export backups from GitHub"
 
 // archiveGitignoreComment is the marker comment for the "Hide archived

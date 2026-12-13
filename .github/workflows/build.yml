@@ -34,6 +34,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Every build also gets its own version as a tag, so there is an
+      # older image to go back to after :dev has moved on.
+      - name: Read version
+        id: version
+        run: |
+          v=$(sed -n 's/^const version = "\(.*\)"$/\1/p' cmd/server/main.go)
+          [ -n "$v" ] || { echo "no version in cmd/server/main.go"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -42,6 +51,8 @@ jobs:
           tags: |
             # Push to main → :dev tag
             type=raw,value=dev,enable={{is_default_branch}}
+            # ... and the version in the code (0.6.16-dev)
+            type=raw,value=${{ steps.version.outputs.version }},enable={{is_default_branch}}
             # Version tag (v1.2.3) → :v1.2.3 + :latest
             type=semver,pattern=v{{version}}
             type=semver,pattern=v{{major}}.{{minor}}

@@ -19,8 +19,14 @@ type Config struct {
 	// Maintainer mode
 	RepoDir         string           `yaml:"repo_dir,omitempty"`
 	ExportInstances []ExportInstance `yaml:"export_instances,omitempty"`
-	StripFields     []string         `yaml:"strip_fields,omitempty"`
-	ReverseMappings Mappings         `yaml:"reverse_mappings,omitempty"`
+	// ShareGlobalRules publishes Qui's Global rules in their own folder,
+	// GlobalCategory, next to the instances' folders.
+	ShareGlobalRules bool `yaml:"share_global_rules,omitempty"`
+	// RuleFile keeps RuleFileName in the repository up to date, for
+	// people who import the rules in Qui without qui-sync.
+	RuleFile        bool     `yaml:"rule_file,omitempty"`
+	StripFields     []string `yaml:"strip_fields,omitempty"`
+	ReverseMappings Mappings `yaml:"reverse_mappings,omitempty"`
 
 	// BackupSchedules is the active list of named backup rules, each
 	// with its own cron, instance set, and retention. v0.3 replaces
@@ -64,11 +70,11 @@ type Config struct {
 	// Empty values mean "use the auth package default" so an unmigrated
 	// config doesn't lock the user out — first-run /setup wizard takes
 	// over until credentials exist.
-	Authentication         string `yaml:"authentication,omitempty"`           // forms | basic | none
+	Authentication         string `yaml:"authentication,omitempty"`          // forms | basic | none
 	AuthenticationRequired string `yaml:"authentication_required,omitempty"` // enabled | disabled_for_local_addresses
-	SessionTTLDays         int    `yaml:"session_ttl_days,omitempty"`         // 0 → 30 days
-	TrustedNetworks        string `yaml:"trusted_networks,omitempty"`         // comma-separated CIDRs/IPs
-	TrustedProxies         string `yaml:"trusted_proxies,omitempty"`          // comma-separated IPs
+	SessionTTLDays         int    `yaml:"session_ttl_days,omitempty"`        // 0 → 30 days
+	TrustedNetworks        string `yaml:"trusted_networks,omitempty"`        // comma-separated CIDRs/IPs
+	TrustedProxies         string `yaml:"trusted_proxies,omitempty"`         // comma-separated IPs
 
 	// Consumer mode (reserved for v0.2+)
 	Source           *SourceConfig             `yaml:"source,omitempty"`
@@ -102,6 +108,30 @@ type ExportInstance struct {
 	// Category is the folder name under rules/ on disk, e.g. "movies".
 	// What ends up in the share-repo. User controls this by editing config.yml.
 	Category string `yaml:"category" json:"category"`
+}
+
+// PublishSources lists everything Publish reads rules from: the
+// configured instances and, when they are shared, the Global rules. The
+// Global rules come last, so a rule that was moved there is looked up
+// after its old instance has been read. Code that is about instances
+// only, such as backup schedules, uses ExportInstances.
+func (c *Config) PublishSources() []ExportInstance {
+	if !c.ShareGlobalRules {
+		return c.ExportInstances
+	}
+	return append(append([]ExportInstance(nil), c.ExportInstances...),
+		ExportInstance{QuiInstanceID: GlobalID, Category: GlobalCategory})
+}
+
+// CheckGlobalFolder reports an instance that uses the folder Global rules
+// are shared in.
+func (c *Config) CheckGlobalFolder() error {
+	for _, inst := range c.ExportInstances {
+		if strings.EqualFold(inst.Category, GlobalCategory) {
+			return fmt.Errorf("instance %d already uses the folder %q, which Global rules are shared in. Give that instance another folder first", inst.QuiInstanceID, inst.Category)
+		}
+	}
+	return nil
 }
 
 type ApplyInstance struct {

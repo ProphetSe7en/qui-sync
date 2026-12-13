@@ -111,6 +111,39 @@ When you export a rule, qui-sync transforms it for sharing:
    - Running Commit export again the same day REPLACES today's entry instead of stacking a second one, so the latest diff and latest note always win
 9. (optional) **Fix a typo in your note.** After export, click **Edit note** below the diff. Rewrites today's note paragraph and creates a follow-up git commit (`qui-sync: update export note`) without re-running the export. Push when ready.
 
+### An import file for people without qui-sync
+
+Qui 1.38 and newer can import many rules from one file. qui-sync makes that file for you, so there is no script to run. You find it on the Publish tab under **Import file for Qui**, once you have shared some rules.
+
+**What it does:** it reads the rules in your repository and divides them.
+
+- Rules you share as Global go under **Global**.
+- A rule that is the same in all your folders, for example in both `movies` and `tv`, also goes under **Global**, once.
+- The rest stay under their own folder, in the order of their priority.
+- Instances you have excluded are left out.
+
+Click **Show how the rules are divided** to see where each rule ends up. A rule marked **(kept apart)** has the same name in another folder but is not the same rule, for example another number of days. If you expected it under Global, make the two alike and export again.
+
+**How to share it:** click **Add to repository**, and then push. The file is called `qui-workflows.json`, and every export that changes something updates it. After a pull from GitHub, the panel says if the file is out of date, and **Update the file** fixes it. Or click **Download** and send it to someone.
+
+**How people use it in Qui:**
+
+1. Open Workflows, click **Import**, and choose the file.
+2. Under **Where each part goes**, leave Global on Global, and pick an instance for each of the other parts. With a single instance, pick it for one of them and **Skip** the rest.
+3. Import. All the rules come in turned off.
+4. Replace `tracker_1` with your own trackers, check the rules, and turn them on.
+
+In Qui, a rule on an instance wins over a Global rule, whatever their order. If one of your shared rules depends on running before another, check that they end up in the same place.
+
+Import adds rules and never replaces any, so it is for starting out. Someone who already has your rules gets a second copy. To get updates, subscribe with qui-sync instead.
+
+**To convert your own Qui to Global rules,** do not import the file, since you have the rules already. Use the list under **Show how the rules are divided** to find the candidates, and take them one at a time:
+
+1. Open the rule on each instance in Qui and compare trackers, free space path, sorting and interval. The list cannot see all of these, because your own values are not in the shared files. If they differ, keep the rule on each instance.
+2. If they are the same, use **Move to Global** on one instance, and add the other instances to the Global rule.
+3. Use **Run dry-run now** on it, and turn it on.
+4. Turn off the copies on the other instances. Delete them when the Global rule has worked for a while.
+
 ### Pushing to GitHub
 
 After committing, the **Share-repo** panel shows your repo's sync status:
@@ -161,6 +194,26 @@ The button is destructive (it throws away any local commits that are not on the 
 ### Excluding an entire instance
 
 Click **Exclude instance** on the instance row. All rules from that instance are skipped during export, including any new rules added to Qui later. Click **Include instance** to reverse.
+
+---
+
+### Sharing Global rules
+
+Qui 1.38 added Global rules, which can run on all your instances. To share them, go to the Publish tab and click **Share Global rules** on the Global rules row under Published instances.
+
+1. **Ask your subscribers to update first.** They need qui-sync v0.6.16 and Qui 1.38, or newer, to get the rules as Global rules. An older qui-sync adds them to a single instance, and sees a rule that moved as one removed and one new.
+2. **Choose the rules.** The list opens with every Global rule included. Untick the ones you want to keep to yourself. A rule you already excluded on an instance stays excluded after you make it Global.
+3. **Preview and commit** as usual. The rules go to the folder `global`, which is kept for them.
+
+**What suits a Global rule?** Rules that mean the same everywhere, such as tagging torrents without hardlinks, removing unregistered torrents, or tagging by tracker. Rules that differ between movies and TV, like tiers, are often better kept on each instance. You can share both kinds in the same repo.
+
+If a Global rule runs on only some of your instances, that choice is not shared, since your instances mean nothing in someone else's Qui. The preview lists such rules, so you can add a reason saying what the rule is for. A rule with a condition on one of your instances is not published at all.
+
+When you use **Move to Global** in Qui on a rule you already share, the preview shows it under moved, for example `movies → global`. Subscribers then choose what happens to their copy. If you had set a priority for it in qui-sync, that does not come along, since Global rules have an order of their own.
+
+**Stop sharing** leaves the Global rules out of later exports. The files stay in the repository until you delete them.
+
+Your API key must not be limited to certain instances, or Qui does not give qui-sync the Global rules. While they are shared but cannot be read, Preview and Commit stop with an error and write nothing.
 
 ---
 
@@ -219,6 +272,27 @@ When you update an existing rule from a subscription, qui-sync does NOT blindly 
    - New rules appear in Qui as disabled, so go to Qui UI to review and enable them
    - Updated rules have new logic but your trackers are untouched
 
+### Global rules from a repo
+
+Some rules in a repo can be shared as Global rules. In the plan they have a **Global** badge. They are added to the Global rules in your Qui instead of to the instance you picked, switched off like any other new rule. Check in Qui which of your instances a rule runs on before you turn it on.
+
+**If your Qui is older than 1.38, or your API key is limited to certain instances,** the plan says so, and these rules wait. Click **Add to this instance instead** to use one on the instance you picked. That choice is remembered.
+
+**If the maintainer makes a rule Global that you already have,** the plan shows **Now shared as Global** and leaves your rule alone until you choose:
+
+- **Move to Global** moves your rule to Global in Qui, with your trackers and intervals, and updates it from the repo. If you had changed the rule in Qui, your version is kept and the next plan shows it as changed. Qui turns a rule off when it is moved, and newer versions of Qui let it run only on the instance it came from. Choose the instances in Qui, then turn it on.
+- **Keep on my instance** leaves the rule where it is. Updates from the repo still reach it.
+- If you had the same rule in two folders on one instance, the other one is listed under **Removed by maintainer** as **Left alone**. Auto-sync does not touch it. Turn it off there if the Global rule replaces it.
+- **Use my Global rule** shows instead of Move to Global when you already have a Global rule by that name, for example because you moved it from another subscription first. It turns off the one on your instance and skips the rule here, so you do not end up with two. The trackers and intervals of your Global rule apply from then on. If your Global rule is set not to run on this instance, qui-sync changes nothing and tells you to add the instance in Qui first.
+
+**If several rules moved at once,** a box above the list lets you answer for all of them: **Move all to Global** or **Keep all where they are**. Both show the rules by name before anything happens. Where you already have the Global rule, Move all to Global does the same as Use my Global rule.
+
+**If you have the same rules on two instances,** for example movies and TV, move the first set, open the Global rules in Qui and add the second instance to them, and then plan and answer for the second one.
+
+If you subscribe to one folder at a time, pick the `global` folder for one of the subscriptions to get new Global rules.
+
+If a rule goes the other way, the plan shows **No longer shared as Global**, and **Keep as Global** lets it stay where it is with updates. Auto-sync waits for your choice in both cases.
+
 ### Auto-sync
 
 After your first manual Apply, you can enable auto-sync per rule:
@@ -245,16 +319,16 @@ Backup tab → click **Backup now** on an instance row. qui-sync writes a timest
 
 ### Global rules
 
-Qui 1.38 added Global rules, which belong to no instance and run on all of them. They have their own row, **Global rules**, under Manual backup, and every schedule backs them up along with its instances. Snapshots go to `/data/backups-full/global/<timestamp>/`. The row does not show on an older Qui.
+Qui 1.38 added Global rules, which belong to no instance and can run on all of them. They have their own row, **Global rules**, under Manual backup, and every schedule backs them up along with its instances. Snapshots go to `/data/backups-full/global/<timestamp>/`. The row does not show on an older Qui.
 
-Global rules are restored as Global rules. They cannot be restored into a single instance, or the other way around. A rule that was on in the backup is turned on again, and it runs on every instance.
+Global rules are restored as Global rules. They cannot be restored into a single instance, or the other way around. A rule that was on in the backup is turned on again, and it runs on the instances it ran on when the backup was taken.
 
 If the row says **Not backed up**, qui-sync could not read the rules, and the row says why. Qui does not give Global rules to an API key that is limited to certain instances, so use a key without that limit. Schedules also report a failed backup until the key can read them.
 
 **If you use Move to Global in Qui:**
 
 - **Restoring an older backup** of the instance leaves that rule out and tells you, since it would otherwise exist both on the instance and as a Global rule. If you gave the Global rule a new name afterwards, qui-sync does not recognise it and creates the old rule on the instance again.
-- **Publish** lists a shared rule under **made Global in Qui** and leaves the shared version in the repository as it is. Tick the rule to archive it. qui-sync cannot share Global rules yet.
+- **Publish** moves the rule's file to the `global` folder if you [share your Global rules](#sharing-global-rules). If you do not, it lists the rule under **made Global in Qui** and leaves the shared version in the repository as it is. Tick the rule to archive it.
 - **If qui-sync cannot read your Global rules,** it cannot tell a moved rule from a deleted one. Publish then lists the rule under **deleted or made Global in Qui**, also unticked, and a restore creates the rule and warns you to look for duplicates.
 
 ### Scheduled backups
@@ -308,6 +382,20 @@ Pick any backup from the Backup tab and restore it into the same or a different 
 ### "I messed up and want to revert a rule"
 
 Old versions of every changed rule are kept in `/data/backups/` with date suffixes (e.g. `Tag Tier 1-2026-04-18.json`). You can copy a backup file back to `/data/repo/<folder>/`, click **Preview**, and take it into your Qui from **Changes on GitHub not in your Qui**. To put back the rules in Qui itself, restore a Qui backup from the Backup tab.
+
+### "I want to go back to the previous version"
+
+v0.6.16 saves its data in a new way that v0.6.15 and older cannot read. The first time it starts, it keeps your data from before the update as `consumer.state.json.v1.bak` and `maintainer.state.json.v1.bak` in `/data/state/`. You only have the files for the parts you use.
+
+1. Stop the qui-sync container.
+2. In `/data/state/`, rename `consumer.state.json` to `consumer.state.json.new`, and then copy `consumer.state.json.v1.bak` to `consumer.state.json`. Do the same for `maintainer.state.json`.
+3. Change the image of the container to the version you want. Each version from v0.6.16 has its own tag, for example `ghcr.io/prophetse7en/qui-sync:0.6.16-dev`. v0.6.15 came before the tags, so use this address:
+   `ghcr.io/prophetse7en/qui-sync@sha256:c8c0770d354307f8e90e4f368eaf7262977f78aff5474a1298c0e5dcb9fd74d1`
+4. Start the container.
+
+qui-sync is then as it was before the update. What you did in it afterwards is gone, for example new subscriptions. Going back does not change anything in Qui: rules you moved to Global stay there. v0.6.15 does not know them, so it can show such a rule as removed, with a new one beside it. Check the plan and untick those before you apply, and turn off **Auto** on them, or you get them twice.
+
+To update again later, change the image back to `ghcr.io/prophetse7en/qui-sync:dev`.
 
 ### "Auto-sync updated a rule I didn't want changed"
 

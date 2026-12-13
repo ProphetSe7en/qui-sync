@@ -195,7 +195,7 @@
           <div class="empty dim">Loading…</div>
         </template>
 
-        <div class="instance-header-row instance-grid" x-show="instances.length > 0">
+        <div class="instance-header-row instance-grid" x-show="publishRows().length > 0">
           <span></span>
           <span>Instance</span>
           <span>Repo folder</span>
@@ -203,17 +203,26 @@
           <span></span>
         </div>
 
-        <template x-for="i in instances" :key="i.qui_instance_id + '-' + i.category">
+        <template x-for="i in publishRows()" :key="i.qui_instance_id + '-' + i.category">
           <div class="instance-row" :class="i.excluded && 'instance-dimmed'">
-            <div class="instance-head instance-grid" @click="toggleInstance(i.qui_instance_id)">
-              <span class="chev" :class="expanded[i.qui_instance_id] && 'chev-open'">▸</span>
+            <div class="instance-head instance-grid"
+                 :style="(i.global && !i.shared) ? { cursor: 'default' } : {}"
+                 @click="(!i.global || i.shared) && toggleInstance(i.qui_instance_id)">
+              <span class="chev" :class="expanded[i.qui_instance_id] && 'chev-open'"
+                    x-text="(i.global && !i.shared) ? '' : '▸'"></span>
               <span class="instance-id">
                 <b x-text="i.qui_name"></b>
                 <span class="dim" style="margin-left:6px; font-weight:normal; font-size:var(--font-xs)"
-                      x-text="'#' + i.qui_instance_id"></span>
+                      x-show="!i.global" x-text="'#' + i.qui_instance_id"></span>
               </span>
               <span @click.stop>
-                <template x-if="editingCategory !== i.qui_instance_id">
+                <template x-if="i.global && i.shared">
+                  <span class="badge badge-blue" title="Global rules are always shared in this folder.">→ global</span>
+                </template>
+                <template x-if="i.global && !i.shared">
+                  <span class="dim">not shared</span>
+                </template>
+                <template x-if="!i.global && editingCategory !== i.qui_instance_id">
                   <span class="badge badge-blue category-badge"
                         @click="startEditCategory(i)"
                         title="Click to rename. Becomes the folder under rules/ in the share-repo.">
@@ -236,7 +245,7 @@
                 <template x-if="!i.excluded">
                   <span>
                     <span x-text="i.rule_count"></span> rules
-                    <template x-if="i.excluded_count > 0">
+                    <template x-if="i.excluded_count > 0 && (!i.global || i.shared)">
                       <span class="badge badge-amber" style="margin-left:6px">
                         <span x-text="i.excluded_count"></span> excluded
                       </span>
@@ -248,15 +257,23 @@
                 </template>
               </span>
               <span class="instance-status">
-                <span x-show="i.ping==='ok'"><span class="dot dot-ok"></span>connected</span>
+                <span x-show="i.ping==='ok' && !i.global"><span class="dot dot-ok"></span>connected</span>
                 <span x-show="i.ping==='fail'" class="diff-remove">
                   <span class="dot dot-err"></span>
                   <span x-text="i.ping_error || 'failed'"></span>
                 </span>
-                <button class="btn btn-sm" style="margin-left:12px"
+                <button class="btn btn-sm" x-show="i.global && !i.shared"
+                        :disabled="!!savingShareGlobal || !!i.ping_error"
+                        @click.stop="setShareGlobal(true)"
+                        title="Publish your Global rules along with your instances. You choose which ones.">Share Global rules</button>
+                <button class="btn btn-sm" x-show="i.global && i.shared"
+                        :disabled="!!savingShareGlobal"
+                        @click.stop="setShareGlobal(false)"
+                        title="Leave the Global rules out of later exports. Files already in the repository stay.">Stop sharing</button>
+                <button class="btn btn-sm" style="margin-left:12px" x-show="!i.global"
                         @click.stop="toggleInstanceExclude(i)"
                         x-text="i.excluded ? 'Include instance' : 'Exclude instance'"></button>
-                <button class="btn btn-sm btn-danger" style="margin-left:6px"
+                <button class="btn btn-sm btn-danger" style="margin-left:6px" x-show="!i.global"
                         @click.stop="removeInstance(i)"
                         title="Remove this instance from the published list. On-disk files and exclusion state are kept, so re-adding resumes where you left off.">Remove</button>
               </span>
@@ -417,6 +434,19 @@
               </template>
             </ul>
           </div>
+        </template>
+        <template x-if="diff && exportNotices('instance_condition').length">
+          <p class="dim" style="font-size:var(--font-xs); margin:0 0 12px; line-height:1.5">
+            <b>Not published:</b> <span x-text="exportNotices('instance_condition').join(', ')"></span>.
+            These Global rules have a condition on one of your own instances, which no other Qui has.
+          </p>
+        </template>
+        <template x-if="diff && exportNotices('limited').length">
+          <p class="dim" style="font-size:var(--font-xs); margin:0 0 12px; line-height:1.5">
+            <b>Only on some of your instances:</b> <span x-text="exportNotices('limited').join(', ')"></span>.
+            Which instances you picked is not shared. Subscribers get new rules switched off and choose for themselves,
+            so add a reason with 💬 if a rule is only meant for TV, for example.
+          </p>
         </template>
         <template x-if="diff && diff.empty">
           <div class="empty">
@@ -690,6 +720,69 @@
                 </div>
               </div>
             </template>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <!-- One file that Qui can import, for people without qui-sync. -->
+    <div class="panel" x-show="ruleFile.global || ruleFile.enabled || ruleFile.exists">
+      <div class="panel-header">
+        <div class="panel-title">Import file for Qui</div>
+        <button class="btn" @click="downloadRuleFile()" :disabled="!ruleFile.global">Download</button>
+        <button class="btn" x-show="!ruleFile.enabled" :disabled="savingRuleFile || !ruleFile.global"
+                @click="setRuleFile(true)">Add to repository</button>
+        <button class="btn" x-show="ruleFile.enabled" :disabled="savingRuleFile"
+                @click="setRuleFile(false)">Remove from repository</button>
+      </div>
+      <div class="panel-body" style="padding:12px 16px; font-size:var(--font-sm); line-height:1.5">
+        <div>
+          All your shared rules in one file, <code x-text="ruleFile.name"></code>, for people who do not use qui-sync.
+          In Qui 1.38 or newer they open Workflows, click <b>Import</b> and choose the file.
+        </div>
+        <div x-show="ruleFile.error" style="margin-top:8px; color:var(--accent-amber)" x-text="ruleFile.error"></div>
+        <div x-show="ruleFile.enabled && ruleFile.current" class="dim" style="margin-top:8px">
+          The file is in your repository, and exports that change something update it. Push to send it to GitHub.
+        </div>
+        <div x-show="ruleFile.enabled && !ruleFile.current && !ruleFile.error" style="margin-top:8px; color:var(--accent-amber)">
+          The rules have changed since the file was made.
+          <button class="btn btn-sm" style="margin-left:6px" :disabled="savingRuleFile" @click="setRuleFile(true)">Update the file</button>
+        </div>
+        <div x-show="!ruleFile.enabled && ruleFile.exists" class="dim" style="margin-top:8px">
+          The repository already has a file with this name that qui-sync does not update.
+        </div>
+        <template x-if="ruleFile.global">
+          <div style="margin-top:10px">
+            <div>
+              <a href="#" @click.prevent="showRuleFile = !showRuleFile" x-text="showRuleFile ? 'Hide the rules' : 'Show how the rules are divided'"></a>
+              <span class="dim" style="margin-left:8px" x-text="ruleFileSummary()"></span>
+            </div>
+            <div x-show="(ruleFile.skipped || []).length" style="margin-top:8px; color:var(--accent-amber)"
+                 x-text="'Left out, since they are not valid rules: ' + (ruleFile.skipped || []).join(', ')"></div>
+            <div x-show="showRuleFile" style="margin-top:8px">
+              <div class="dim" style="margin-bottom:8px">
+                This compares the shared files. Your own trackers, free space paths and sorting are not in them, so check those in Qui before you replace rules of your own with a Global rule.
+              </div>
+              <div x-show="ruleFile.global.length">
+                <b>Global</b>
+                <span class="dim">shared as Global, or the same in all your folders</span>
+                <ul style="margin:4px 0 10px; padding-left:20px">
+                  <template x-for="name in ruleFile.global" :key="name"><li x-text="name"></li></template>
+                </ul>
+              </div>
+              <template x-for="part in ruleFile.parts" :key="part.name">
+                <div>
+                  <b x-text="part.name"></b>
+                  <ul style="margin:4px 0 10px; padding-left:20px">
+                    <template x-for="name in part.rules" :key="name">
+                      <li><span x-text="name"></span>
+                        <span class="dim" x-show="(part.differs || []).includes(name)"
+                              title="Another folder has a rule with this name too. They are kept apart because they differ, or because Qui does not allow the rule as a Global rule.">(kept apart)</span></li>
+                    </template>
+                  </ul>
+                </div>
+              </template>
+            </div>
           </div>
         </template>
       </div>
@@ -1632,6 +1725,34 @@
                             x-text="' · HEAD ' + planBySub[sub.slug].source_sha.slice(0,7)"></span>
                     </span>
                   </div>
+                  <template x-if="globalNotice(sub.slug)">
+                    <div style="margin:0 16px 12px; padding:10px 12px; font-size:var(--font-xs); line-height:1.5; color:var(--text-secondary); border:1px solid var(--accent-amber); border-radius:var(--radius)">
+                      <b>Global rules are not available:</b>
+                      <span x-text="globalNotice(sub.slug)"></span>.
+                      The rules that need them are left alone until you choose. The others are not affected.
+                    </div>
+                  </template>
+                  <!-- One answer for all the rules that moved to or from
+                       Global. A single one has its buttons on the row. -->
+                  <template x-if="movedRules(sub.slug).length > 1">
+                    <div style="margin:0 16px 12px; padding:10px 12px; font-size:var(--font-xs); line-height:1.5; color:var(--text-secondary); border:1px solid var(--accent-amber); border-radius:var(--radius)">
+                      <div>
+                        <b x-text="movedRules(sub.slug).length + ' rules are waiting for your choice.'"></b>
+                        The maintainer moved them to or from Global. Answer for all of them here, or one by one on their rows.
+                      </div>
+                      <div x-show="skippedByGlobal(sub.slug).length" style="margin-top:4px"
+                           x-text="skippedByGlobal(sub.slug).length + ' of them you already have as Global rules that do not run on this instance. Add the instance to them in Qui, then plan again.'"></div>
+                      <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap">
+                        <button class="btn btn-sm" x-show="movedRules(sub.slug).some((r) => r.status === 'moved_to_global')"
+                                @click="moveAllToGlobal(sub.slug)"
+                                :disabled="!!applying[sub.slug] || !!planBySub[sub.slug].global_unavailable || !globalAnswers(sub.slug).length"
+                                title="Move these rules to Global in Qui. Where you already have the Global rule, the one on your instance is turned off instead.">Move all to Global</button>
+                        <button class="btn btn-sm" @click="keepAllInPlace(sub.slug)"
+                                :disabled="!!applying[sub.slug]"
+                                title="Leave these rules where they are in Qui. Updates from the repo still reach them.">Keep all where they are</button>
+                      </div>
+                    </div>
+                  </template>
                   <div style="display:flex; gap:8px; padding:0 16px 8px; flex-wrap:wrap">
                     <button class="btn btn-sm" @click="selectAllRules(sub.slug, true)">Select all</button>
                     <button class="btn btn-sm" @click="selectAllRules(sub.slug, false)">Deselect all</button>
@@ -1664,15 +1785,25 @@
                           <td>
                             <input type="checkbox"
                                    :checked="rule.action !== 'skip'"
+                                   :disabled="rule.action === 'decide'"
                                    @change="toggleRuleSkip(sub.slug, rule)">
                           </td>
                           <td>
                             <input type="number" class="input priority-input"
                                    :value="rule.sort_order"
+                                   :disabled="ruleLocked(rule)"
                                    @change="setRulePriority(sub.slug, rule, $event.target.value)">
                           </td>
                           <td>
-                            <div x-text="rule.name"></div>
+                            <div>
+                              <span x-text="rule.name"></span>
+                              <span class="badge badge-blue" style="margin-left:6px"
+                                    x-show="rule.qui_instance_id === GLOBAL_ID"
+                                    title="This rule goes to the Global rules in your Qui, not to the instance you picked.">Global</span>
+                              <span class="dim" style="margin-left:6px; font-size:var(--font-xs)"
+                                    x-show="rule.shared_as_global && rule.qui_instance_id !== GLOBAL_ID && !ruleLocked(rule)"
+                                    title="The maintainer shares this rule as a Global rule. You chose to have it on your instance.">on your instance</span>
+                            </div>
                             <div class="dim" style="font-family:var(--font-mono); font-size:var(--font-xs)"
                                  x-text="rule.repo_path"></div>
                             <!-- Rule status. Up to date stays quiet; the
@@ -1692,6 +1823,28 @@
                                   <button class="btn btn-sm" @click="useRepoVersion(sub.slug, rule)"
                                           :disabled="!!applying[sub.slug]"
                                           title="Replace your changes in Qui with the repo's version of this rule. Your trackers, enabled state and intervals stay.">Use the repo's version</button>
+                                </template>
+                                <template x-if="rule.status === 'moved_to_global' && rule.same_global_id">
+                                  <button class="btn btn-sm" @click="answerMove(sub.slug, rule, 'use_existing_global')"
+                                          :disabled="!!applying[sub.slug] || !!rule.same_global_skips"
+                                          :title="rule.same_global_skips
+                                            ? 'Your Global rule with this name does not run on this instance. Add the instance to it in Qui, then plan again.'
+                                            : 'You already have a Global rule with this name. Turn off the one on your instance and use that.'">Use my Global rule</button>
+                                </template>
+                                <template x-if="rule.status === 'moved_to_global' && !rule.same_global_id">
+                                  <button class="btn btn-sm" @click="answerMove(sub.slug, rule, 'move_to_global')"
+                                          :disabled="!!applying[sub.slug] || !!planBySub[sub.slug].global_unavailable"
+                                          title="Move your rule to Global in Qui. Your trackers and intervals come along.">Move to Global</button>
+                                </template>
+                                <template x-if="rule.status === 'moved_to_global' || rule.status === 'moved_from_global'">
+                                  <button class="btn btn-sm" @click="answerMove(sub.slug, rule, 'keep_in_place')"
+                                          :disabled="!!applying[sub.slug]"
+                                          title="Leave your rule where it is in Qui. Updates from the repo still reach it."
+                                          x-text="rule.status === 'moved_to_global' ? 'Keep on my instance' : 'Keep as Global'"></button>
+                                </template>
+                                <template x-if="rule.status === 'global_unavailable' && rule.action === 'create_new'">
+                                  <button class="btn btn-sm" @click="addToInstanceInstead(sub.slug, rule)"
+                                          title="Use this rule on the instance you picked instead of as a Global rule.">Add to this instance instead</button>
                                 </template>
                               </div>
                             </template>
@@ -1738,6 +1891,7 @@
                                  option mounts, so dynamically-rendered options can opt-in to
                                  being the selected one regardless of timing. -->
                             <select class="input" style="width:100%; font-size:var(--font-xs)"
+                                    :disabled="ruleLocked(rule)"
                                     @change="setRuleLink(sub.slug, rule, $event.target.value)">
                               <!-- The linked rule is gone, so no real option matches. Without
                                    this the browser shows "Create new" as chosen and picking it
@@ -1745,9 +1899,12 @@
                               <template x-if="rule.status === 'missing_in_qui'">
                                 <option value="" disabled selected>Linked rule is gone: pick one</option>
                               </template>
+                              <template x-if="rule.action === 'decide'">
+                                <option value="" disabled selected>Waiting for your choice</option>
+                              </template>
                               <option value="create_new" :selected="rule.action === 'create_new'">Create new</option>
                               <option value="skip" :selected="rule.action === 'skip'">Skip this rule</option>
-                              <template x-for="qr in quiRulesCache[planBySub[sub.slug].qui_instance_id] || []" :key="qr.qui_rule_id">
+                              <template x-for="qr in quiRulesCache[rule.qui_instance_id || planBySub[sub.slug].qui_instance_id] || []" :key="qr.qui_rule_id">
                                 <option :value="'u:' + qr.qui_rule_id"
                                         :selected="rule.action === 'update_existing' && rule.qui_rule_id === qr.qui_rule_id"
                                         x-text="'Link: ' + qr.name + ' (#' + qr.qui_rule_id + ')'"></option>
@@ -1765,6 +1922,7 @@
                           <td style="text-align:center">
                             <input type="checkbox"
                                    :checked="rule.auto_sync"
+                                   :disabled="ruleLocked(rule)"
                                    title="Auto-sync this rule on future pulls. Persisted at Apply time for new rules; takes effect immediately for already-applied rules."
                                    @change="toggleAutoSync(sub.slug, rule)">
                           </td>
@@ -1776,15 +1934,16 @@
                                  a tooltip explaining why. -->
                             <input type="checkbox"
                                    :checked="rule.customizing"
-                                   :disabled="rule.action !== 'update_existing'"
+                                   :disabled="rule.action !== 'update_existing' || ruleLocked(rule)"
                                    :title="rule.action === 'update_existing'
                                      ? 'Turn ON to keep personal edits to this rule across upstream updates. Turn OFF to drop any stored customization and follow upstream cleanly.'
                                      : 'Customize requires this rule to be linked to a Qui rule (Action = update_existing). Set a link first.'"
                                    @change="toggleCustomizing(sub.slug, rule)">
                           </td>
                           <td>
-                            <span x-show="rule.action === 'create_new'" class="badge badge-green">CREATE</span>
-                            <span x-show="rule.action === 'update_existing'" class="badge badge-amber">UPDATE ⚠</span>
+                            <span x-show="rule.action === 'create_new' && !ruleLocked(rule)" class="badge badge-green">CREATE</span>
+                            <span x-show="rule.action === 'update_existing' && !ruleLocked(rule)" class="badge badge-amber">UPDATE ⚠</span>
+                            <span x-show="ruleLocked(rule)" class="badge">WAITING</span>
                             <span x-show="rule.action === 'skip'" class="badge">SKIP</span>
                           </td>
                         </tr>
@@ -1858,27 +2017,36 @@
                           <template x-for="rem in planBySub[sub.slug].removed" :key="rem.repo_path">
                             <tr :style="rem.already_deactivated ? 'opacity:0.6' : ''">
                               <td>
-                                <div x-text="rem.last_name"></div>
+                                <div>
+                                  <span x-text="rem.last_name"></span>
+                                  <span class="badge badge-blue" style="margin-left:6px" x-show="rem.qui_instance_id === GLOBAL_ID">Global</span>
+                                </div>
                                 <div class="dim" style="font-family:var(--font-mono); font-size:var(--font-xs)"
                                      x-text="rem.repo_path"></div>
                               </td>
                               <td>
+                                <template x-if="!rem.already_deactivated && rem.hold">
+                                  <span class="badge"
+                                        :title="rem.hold === 'moved'
+                                          ? 'The repo still has this rule, but moved it to or from the Global rules. Auto-sync leaves yours alone. Turn it off here if you no longer need it.'
+                                          : 'qui-sync cannot read the Global rules in your Qui, and this rule is or may be one of them. It is left alone until they can be read.'">LEFT ALONE</span>
+                                </template>
                                 <template x-if="rem.already_deactivated && !rem.currently_enabled">
                                   <span class="badge">DEACTIVATED</span>
                                 </template>
                                 <template x-if="rem.already_deactivated && rem.currently_enabled">
                                   <span class="badge badge-amber" title="You re-enabled this rule manually in Qui after qui-sync deactivated it. Auto-sync will not touch it again.">RE-ENABLED</span>
                                 </template>
-                                <template x-if="!rem.already_deactivated && rem.qui_rule_id === 0">
+                                <template x-if="!rem.already_deactivated && !rem.hold && rem.qui_rule_id === 0">
                                   <span class="badge" title="The rule is gone from your Qui too. Only the state link remains.">NOT IN QUI</span>
                                 </template>
-                                <template x-if="!rem.already_deactivated && rem.qui_rule_id > 0 && !rem.currently_enabled">
+                                <template x-if="!rem.already_deactivated && !rem.hold && rem.qui_rule_id > 0 && !rem.currently_enabled">
                                   <span class="badge" title="Already disabled in Qui. qui-sync will record the deactivate state on the next sync.">ALREADY OFF</span>
                                 </template>
-                                <template x-if="!rem.already_deactivated && rem.qui_rule_id > 0 && rem.currently_enabled && rem.auto_sync">
+                                <template x-if="!rem.already_deactivated && !rem.hold && rem.qui_rule_id > 0 && rem.currently_enabled && rem.auto_sync">
                                   <span class="badge badge-amber">WILL DEACTIVATE</span>
                                 </template>
-                                <template x-if="!rem.already_deactivated && rem.qui_rule_id > 0 && rem.currently_enabled && !rem.auto_sync">
+                                <template x-if="!rem.already_deactivated && !rem.hold && rem.qui_rule_id > 0 && rem.currently_enabled && !rem.auto_sync">
                                   <span class="badge">MANUAL</span>
                                 </template>
                               </td>
@@ -1888,7 +2056,7 @@
                               </td>
                               <td>
                                 <button class="btn btn-sm"
-                                        x-show="!rem.already_deactivated && rem.qui_rule_id > 0 && rem.currently_enabled"
+                                        x-show="!rem.already_deactivated && rem.hold !== 'global_unknown' && rem.qui_rule_id > 0 && rem.currently_enabled"
                                         :disabled="deactivatingRule[sub.slug + ':' + rem.repo_path]"
                                         @click="deactivateRemoved(sub.slug, rem)"
                                         title="Turn this rule off in Qui now. The rule stays in your Qui list, and you can turn it back on yourself any time.">
@@ -1896,7 +2064,7 @@
                                   <span x-show="deactivatingRule[sub.slug + ':' + rem.repo_path]">…</span>
                                 </button>
                                 <button class="btn btn-sm"
-                                        x-show="!rem.already_deactivated && rem.qui_rule_id > 0 && !rem.currently_enabled"
+                                        x-show="!rem.already_deactivated && rem.hold !== 'global_unknown' && rem.qui_rule_id > 0 && !rem.currently_enabled"
                                         :disabled="deactivatingRule[sub.slug + ':' + rem.repo_path]"
                                         @click="deactivateRemoved(sub.slug, rem)"
                                         title="The rule is already off in your Qui. Click to dismiss this row, and qui-sync stops showing it here.">
@@ -1924,7 +2092,7 @@
                       <template x-for="o in planBySub[sub.slug].orphans" :key="o.qui_rule_id">
                         <div class="dim" style="font-size:var(--font-sm)">
                           <span x-text="o.name"></span>
-                          <span style="margin-left:6px" x-text="'#' + o.qui_rule_id"></span>
+                          <span style="margin-left:6px" x-text="'#' + o.qui_rule_id + (o.global ? ' · Global' : '')"></span>
                         </div>
                       </template>
                     </div>
@@ -2150,13 +2318,14 @@
       <div class="modal-title">Apply to Qui?</div>
       <div class="modal-body">
         <p style="font-size:var(--font-sm); margin-bottom:12px">
-          This will write to Qui instance <b x-text="applyModal.instanceName"></b>:
+          This will write to Qui instance <b x-text="applyModal.instanceName"></b><span x-show="applyModal.globalCount"> and to your <b>Global rules</b> (<span x-text="applyModal.globalCount"></span> of the rules below)</span>:
         </p>
         <ul style="font-size:var(--font-sm); line-height:1.8">
           <li><b class="diff-add" x-text="applyModal.create"></b> new rules created (disabled by default; enable them in Qui)</li>
           <li><b class="diff-update" x-text="applyModal.update"></b> existing rules updated
             <span class="dim">(logic replaced; your trackers, enabled state, and intervals preserved)</span></li>
           <li><b class="dim" x-text="applyModal.skip"></b> rules skipped</li>
+          <li x-show="applyModal.waiting"><b class="dim" x-text="applyModal.waiting"></b> rules waiting for a choice on their own row, not sent</li>
           <li x-show="applyModal.upToDate"><b class="dim" x-text="applyModal.upToDate"></b> rules already up to date, not sent</li>
         </ul>
         <p x-show="applyModal.changed"

@@ -76,6 +76,8 @@ var noiseFieldsV2 = []string{
 	"_description",
 	"createdAt",
 	"updatedAt",
+	"instanceSelection", // which instances a Global rule runs on
+	"willNotRunOn",
 }
 
 // autoPreservedFieldsV2 are user-owned top-level scalars that Layer 3

@@ -123,7 +123,16 @@ function quiSyncApp() {
     hideBackupHelp: localStorage.getItem('qui.hideBackupHelp') === 'true',
     // Global rules belong to no instance. In these maps and in
     // /api/backups they sit under the key 'global'.
-    globalRules: { supported: false, rule_count: 0, error: '' },
+    // ruleFile is the file Qui can import, and how the rules are divided
+    // in it. global is missing while there are no shared rules.
+    ruleFile: { name: 'qui-workflows.json', enabled: false, exists: false },
+    savingRuleFile: false,
+    showRuleFile: false,
+    globalRules: { supported: false, shared: false, rule_count: 0, excluded_count: 0, error: '' },
+    // GLOBAL_ID stands in for an instance id where a list holds the rules
+    // of an instance or Qui's Global rules. The server uses the same id.
+    GLOBAL_ID: -1,
+    savingShareGlobal: false,
     expandedBackup: { global: false },
     backupList: {},      // instanceID -> [{id, timestamp, rule_count}]
     backupCounts: {},    // instanceID -> count
@@ -186,7 +195,30 @@ function quiSyncApp() {
       this.loadGitRemote();
       this.loadBackups();
       this.loadSchedules();
+      this.showUpgradeNotice();
       setInterval(() => this.ping(), 30000);
+    },
+
+    // showUpgradeNotice tells the user once, after an upgrade that changed
+    // how qui-sync saves its data, that the old data was kept.
+    async showUpgradeNotice() {
+      try {
+        const n = await this.apiFetch('/api/upgrade-notice');
+        if (!n.show) return;
+        const read = await this.confirm({
+          title: 'qui-sync was updated',
+          body: 'This version saves its data in a new way that older versions cannot read. ' +
+                'Your data from before the update was kept, so you can still go back.\n\n' +
+                'Copies in ' + n.dir + ':\n' + n.files.map((f) => '• ' + f).join('\n') + '\n\n' +
+                'What you do in qui-sync from now on is not in the copies, and going back does not undo changes made in Qui.\n\n' +
+                'The steps are in the how-to guide, under "I want to go back to the previous version".',
+          confirmLabel: 'Got it',
+          cancelLabel: '',
+        });
+        if (read) await this.apiFetch('/api/upgrade-notice', { method: 'DELETE' });
+      } catch (e) {
+        console.warn('upgrade notice:', e);
+      }
     },
 
     // CSRF helper — reads quisync_csrf cookie set by the server on
@@ -333,12 +365,133 @@ function quiSyncApp() {
       }
     },
 
+    // sourcePath is how an instance or the Global rules are named in a URL.
+    sourcePath(id) {
+      return id === this.GLOBAL_ID ? 'global' : id;
+    },
+
+    // publishRows is what "Published instances" lists: the instances, and
+    // last the Global rules when Qui has them or they are shared already.
+    publishRows() {
+      if (!this.globalRules.supported && !this.globalRules.shared) return this.instances;
+      return [...this.instances, {
+        global: true,
+        shared: this.globalRules.shared,
+        qui_instance_id: this.GLOBAL_ID,
+        qui_name: 'Global rules',
+        category: 'global',
+        rule_count: this.globalRules.rule_count,
+        excluded_count: this.globalRules.excluded_count,
+        ping: this.globalRules.error ? 'fail' : 'ok',
+        ping_error: this.globalRules.error,
+      }];
+    },
+
+    setExcludedCount(instanceId, fn) {
+      const row = instanceId === this.GLOBAL_ID
+        ? this.globalRules
+        : this.instances.find((i) => i.qui_instance_id === instanceId);
+      if (row) row.excluded_count = fn(row.excluded_count);
+    },
+
+    // setShareGlobal turns sharing of the Global rules on or off. Nothing
+    // is published by it: the next preview shows what it means.
+    async setShareGlobal(enabled) {
+      const n = this.globalRules.rule_count - this.globalRules.excluded_count;
+      const left = this.globalRules.excluded_count;
+      const ok = await this.confirm(enabled ? {
+        title: 'Share your Global rules?',
+        body: n + ' Global rule' + (n === 1 ? ' is' : 's are') + ' included until you untick ' + (n === 1 ? 'it' : 'them') + ' in the list' +
+              (left ? ', and ' + left + ' you excluded on an instance ' + (left === 1 ? 'stays' : 'stay') + ' out. ' : '. ') +
+              (this.instances.some((i) => i.excluded) ? 'Check the list for rules that came from an instance you have excluded. ' : '') +
+              'They are published in a folder of their own, "global". Nothing is published until you click Commit export.\n\n' +
+              'Subscribers need qui-sync v0.6.16 or newer, and Qui 1.38 or newer, to get them as Global rules. ' +
+              'An older qui-sync adds them to a single instance instead, so ask your subscribers to update first.',
+        confirmLabel: 'Share Global rules',
+      } : {
+        title: 'Stop sharing your Global rules?',
+        body: 'Later exports leave your Global rules out. Files already in the "global" folder stay in the repository until you delete them, and subscribers keep the rules they have.',
+        confirmLabel: 'Stop sharing',
+      });
+      if (!ok) return;
+      this.savingShareGlobal = true;
+      try {
+        await this.apiFetch('/api/config/share-global-rules', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled }),
+        });
+        this.diff = null; // the preview was made with the old choice
+        delete this.rulesByInstance[this.GLOBAL_ID];
+        this.expanded[this.GLOBAL_ID] = false;
+        await this.loadGlobalRules();
+        if (enabled) await this.toggleInstance(this.GLOBAL_ID);
+      } catch (e) {
+        this.toast('error', e.message, 15000);
+      } finally {
+        this.savingShareGlobal = false;
+      }
+    },
+
+    // --- import file for Qui ---
+
+    async loadRuleFile() {
+      try {
+        this.ruleFile = await this.apiFetch('/api/rule-file');
+      } catch (e) {
+        this.ruleFile = { name: 'qui-workflows.json', error: e.message, enabled: this.ruleFile.enabled };
+      }
+    },
+    ruleFileSummary() {
+      const n = (count, where) => count + ' ' + where;
+      return [n(this.ruleFile.global.length, 'Global'), ...this.ruleFile.parts.map((p) => n(p.rules.length, 'only for ' + p.name))].join(', ');
+    },
+    downloadRuleFile() {
+      const a = document.createElement('a');
+      a.href = '/api/rule-file/download';
+      a.download = this.ruleFile.name;
+      a.click();
+    },
+    async setRuleFile(enabled) {
+      if (enabled && !this.ruleFile.enabled) {
+        const ok = await this.confirm({
+          title: 'Add the import file?',
+          body: this.ruleFile.name + ' is added to your repository and committed there, and exports that change something update it.' +
+                (this.ruleFile.exists ? ' It replaces the file with that name that is there now, which is backed up first.' : '') +
+                '\n\nNothing goes to GitHub until you push.',
+          confirmLabel: 'Add to repository',
+        });
+        if (!ok) return;
+      }
+      if (!enabled) {
+        const ok = await this.confirm({
+          title: 'Remove the import file?',
+          body: this.ruleFile.name + ' is removed from your repository, so nobody imports an outdated one. Your rules stay. Push to remove it from GitHub too.',
+          confirmLabel: 'Remove from repository',
+        });
+        if (!ok) return;
+      }
+      this.savingRuleFile = true;
+      try {
+        await this.apiFetch('/api/rule-file', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled }),
+        });
+        await this.loadRepoStatus();
+      } catch (e) {
+        this.toast('error', e.message, 15000);
+      } finally {
+        this.savingRuleFile = false;
+      }
+    },
+
     async loadRules(id) {
       this.loadingRules[id] = true;
       try {
-        this.rulesByInstance[id] = await this.apiFetch('/api/instances/' + id + '/rules');
+        this.rulesByInstance[id] = await this.apiFetch('/api/instances/' + this.sourcePath(id) + '/rules');
       } catch (e) {
-        this.toast('error', 'Failed to load rules for instance ' + id + ': ' + e.message);
+        this.toast('error', 'Failed to load ' + (id === this.GLOBAL_ID ? 'the Global rules' : 'rules for instance ' + id) + ': ' + e.message);
       } finally {
         this.loadingRules[id] = false;
       }
@@ -379,6 +532,7 @@ function quiSyncApp() {
         this.toast('info', 'Folder renamed: ' + oldCat + ' → ' + newCat);
         // Config on disk changed; refresh Settings view next time.
         this.loadConfig();
+        this.loadRepoStatus();
       } catch (e) {
         this.toast('error', 'Rename failed: ' + e.message);
       }
@@ -395,6 +549,7 @@ function quiSyncApp() {
         inst.excluded = excluded;
         this.toast('info',
           (excluded ? 'Excluded' : 'Included') + ' entire instance: ' + inst.name);
+        this.loadRuleFile();
       } catch (e) {
         this.toast('error', 'Toggle failed: ' + e.message);
       }
@@ -499,7 +654,7 @@ function quiSyncApp() {
         .join('\n');
       const ok = await this.confirm({
         title: 'Follow Qui\'s order again?',
-        body: `${affected.length} rule${affected.length === 1 ? '' : 's'} on this instance use an order you set here instead of the one in Qui. ` +
+        body: `${affected.length} rule${affected.length === 1 ? ' uses' : 's use'} an order you set here instead of the one in Qui. ` +
               `Clearing them means the order in your repository follows Qui from now on.\n\n${list}`,
         confirmLabel: 'Use Qui\'s order',
       });
@@ -532,8 +687,7 @@ function quiSyncApp() {
           body: JSON.stringify({ instance_id: instanceId, rule_id: rule.qui_id, excluded }),
         });
         rule.excluded = excluded;
-        const inst = this.instances.find((i) => i.qui_instance_id === instanceId);
-        if (inst) inst.excluded_count += excluded ? 1 : -1;
+        this.setExcludedCount(instanceId, (n) => n + (excluded ? 1 : -1));
         this.toast('info', (excluded ? 'Excluded: ' : 'Included: ') + rule.name);
       } catch (e) {
         this.toast('error', 'Toggle failed: ' + e.message);
@@ -562,10 +716,7 @@ function quiSyncApp() {
           ok++;
         } catch (_) { /* continue; error toast happens once at end */ }
       }
-      const inst = this.instances.find((i) => i.qui_instance_id === instanceId);
-      if (inst) {
-        inst.excluded_count = rules.filter((r) => r.excluded).length;
-      }
+      this.setExcludedCount(instanceId, () => rules.filter((r) => r.excluded).length);
       this.toast('info', (excluded ? 'Excluded' : 'Included') + ' ' + ok + ' rule' + (ok === 1 ? '' : 's'));
     },
 
@@ -1116,7 +1267,13 @@ function quiSyncApp() {
     async loadGlobalRules() {
       try {
         const g = await this.apiFetch('/api/backup/global');
-        this.globalRules = { supported: !!g.supported, rule_count: g.rule_count || 0, error: g.error || '' };
+        this.globalRules = {
+          supported: !!g.supported,
+          shared: !!g.shared,
+          rule_count: g.rule_count || 0,
+          excluded_count: g.excluded_count || 0,
+          error: g.error || (g.shared && !g.supported ? 'This Qui has no Global rules. They came with Qui 1.38.' : ''),
+        };
       } catch (_) {
         // Qui is not set up or not reachable. The instance list says so.
       }
@@ -1165,7 +1322,7 @@ function quiSyncApp() {
       const ok = await this.confirm({
         title: 'Restore Global rules?',
         body: 'Restore ' + bk.rule_count + ' Global rule' + (bk.rule_count === 1 ? '' : 's') + ' from backup ' + this.backupLabel(bk.timestamp) + '.\n\n' +
-              'Global rules run on every instance, and a rule that was on in the backup is turned on again.\n\n' +
+              'Global rules can run on all your instances, and a rule that was on in the backup is turned on again.\n\n' +
               'A rule that still exists is replaced: matched by id and name, or by a name only one rule has. The rest are created. The current Global rules are backed up first.',
         confirmLabel: 'Restore',
       });
@@ -1558,7 +1715,7 @@ function quiSyncApp() {
     async loadQuiRulesFor(instanceId) {
       if (this.quiRulesCache[instanceId]) return;
       try {
-        this.quiRulesCache[instanceId] = await this.apiFetch('/api/instances/' + instanceId + '/qui-rules');
+        this.quiRulesCache[instanceId] = await this.apiFetch('/api/instances/' + this.sourcePath(instanceId) + '/qui-rules');
       } catch (e) {
         this.quiRulesCache[instanceId] = [];
       }
@@ -1575,11 +1732,15 @@ function quiSyncApp() {
         // dropdown for newly-created rules would lack a "Link: ..."
         // option until a manual page refresh.
         delete this.quiRulesCache[instanceId];
+        delete this.quiRulesCache[this.GLOBAL_ID];
         await this.loadQuiRulesFor(instanceId);
         const plan = await this.apiFetch('/api/subscriptions/' + slug + '/plan', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ qui_instance_id: instanceId }),
         });
+        if (plan.rules.some((r) => r.qui_instance_id === this.GLOBAL_ID && r.status !== 'global_unavailable')) {
+          await this.loadQuiRulesFor(this.GLOBAL_ID);
+        }
         this.planBySub[slug] = plan;
       } catch (e) {
         this.toast('error', 'Plan failed: ' + e.message);
@@ -1591,6 +1752,7 @@ function quiSyncApp() {
     selectAllRules(slug, include) {
       const rules = this.filteredPlanRules(slug);
       for (const rule of rules) {
+        if (rule.action === 'decide') continue; // has its own buttons
         if (include && rule.action === 'skip') {
           if (rule.link_suggestion && rule.link_suggestion.qui_rule_id) {
             rule.action = 'update_existing';
@@ -1738,7 +1900,7 @@ function quiSyncApp() {
           body: JSON.stringify({
             subscription: slug,
             repo_path: rule.repo_path,
-            qui_instance_id: plan.qui_instance_id,
+            qui_instance_id: rule.qui_instance_id || plan.qui_instance_id,
             qui_rule_id: rule.qui_rule_id,
           }),
         });
@@ -1781,7 +1943,7 @@ function quiSyncApp() {
           body: JSON.stringify({
             subscription: m.slug,
             repo_path: m.rule.repo_path,
-            qui_instance_id: plan.qui_instance_id,
+            qui_instance_id: m.rule.qui_instance_id || plan.qui_instance_id,
             qui_rule_id: m.rule.qui_rule_id,
             captured_from: 'post-setup-detect',
             notes: (m.notes || '').trim(),
@@ -1948,15 +2110,24 @@ function quiSyncApp() {
       // name" silently no-ops when the cache is empty (e.g. a Qui
       // instance that had 0 rules at Plan time but has rules now).
       delete this.quiRulesCache[instID];
+      // A Global rule is matched among the Global rules, any other rule
+      // on the instance.
+      const movable = plan.rules.filter((r) => r.action !== 'decide' && r.status !== 'global_unavailable');
+      const usesGlobal = movable.some((r) => r.qui_instance_id === this.GLOBAL_ID);
+      if (usesGlobal) delete this.quiRulesCache[this.GLOBAL_ID];
       try {
         await this.loadQuiRulesFor(instID);
+        if (usesGlobal) await this.loadQuiRulesFor(this.GLOBAL_ID);
       } catch (e) {
         this.toast('error', 'Match by name: failed to load Qui rules: ' + e.message);
         return;
       }
-      const cache = this.quiRulesCache[instID] || [];
+      const cache = [
+        ...(this.quiRulesCache[instID] || []).map((qr) => ({ ...qr, where: instID })),
+        ...(usesGlobal ? this.quiRulesCache[this.GLOBAL_ID] || [] : []).map((qr) => ({ ...qr, where: this.GLOBAL_ID })),
+      ];
       if (cache.length === 0) {
-        this.toast('info', 'Match by name: this Qui instance has no automations to match against yet.');
+        this.toast('info', 'Match by name: there are no automations in Qui to match against yet.');
         return;
       }
       const liveByName = {};
@@ -1966,24 +2137,24 @@ function quiSyncApp() {
         // Skip entries with no usable ID — would otherwise short-circuit
         // the `if (liveID && ...)` truthy check downstream and silently
         // hide a real match.
-        if (k && qr.qui_rule_id) liveByName[k] = qr.qui_rule_id;
+        if (k && qr.qui_rule_id) liveByName[qr.where + ':' + k] = qr.qui_rule_id;
       }
       // First pass: keep already-linked update_existing rows so we
       // don't double-claim a Qui rule that's already pointed at.
       for (const r of plan.rules) {
-        if (r.action === 'update_existing' && r.qui_rule_id) {
+        if (r.qui_rule_id && (r.action === 'update_existing' || r.action === 'decide')) {
           usedIDs.add(r.qui_rule_id);
         }
       }
       let matched = 0;
       let alreadyLinked = 0;
       const traces = [];
-      for (const r of plan.rules) {
+      for (const r of movable) {
         if (r.action === 'update_existing' && r.qui_rule_id) {
           alreadyLinked++;
           continue;
         }
-        const key = (r.name || '').trim().toLowerCase();
+        const key = (r.qui_instance_id || instID) + ':' + (r.name || '').trim().toLowerCase();
         const liveID = liveByName[key];
         const inUsed = liveID ? usedIDs.has(liveID) : false;
         traces.push({ name: r.name, key, liveID, inUsed, action: r.action, ruleID: r.qui_rule_id });
@@ -2009,7 +2180,7 @@ function quiSyncApp() {
       console.groupEnd();
       if (matched > 0) {
         this.toast('info', 'Matched ' + matched + ' rule' + (matched === 1 ? '' : 's') + ' by name.');
-      } else if (alreadyLinked === plan.rules.length) {
+      } else if (alreadyLinked === movable.length) {
         this.toast('info', 'All rules are already linked to a Qui rule.');
       } else {
         // Diagnostic dump — silent toasts hide WHY the match failed.
@@ -2050,7 +2221,7 @@ function quiSyncApp() {
     async bulkSetAllCreateNew(slug) {
       const plan = this.planBySub[slug];
       if (!plan) return;
-      const rules = plan.rules.filter((r) => r.action !== 'skip' && (r.action !== 'create_new' || r.qui_rule_id));
+      const rules = plan.rules.filter((r) => r.action !== 'skip' && r.action !== 'decide' && r.status !== 'global_unavailable' && (r.action !== 'create_new' || r.qui_rule_id));
       if (rules.length === 0) {
         this.toast('info', 'Already all set to Create new.');
         return;
@@ -2065,7 +2236,7 @@ function quiSyncApp() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               repo_path: r.repo_path,
-              qui_instance_id: plan.qui_instance_id,
+              qui_instance_id: r.qui_instance_id || plan.qui_instance_id,
               action: 'create_new',
               qui_rule_id: 0,
             }),
@@ -2091,7 +2262,7 @@ function quiSyncApp() {
     // the purpose of having an exclude list at all.
     async toggleRuleSkip(slug, rule) {
       const plan = this.planBySub[slug];
-      const instanceID = plan ? plan.qui_instance_id : 0;
+      const instanceID = rule.qui_instance_id || (plan ? plan.qui_instance_id : 0);
       // Compute next action + qui_rule_id locally first so we can
       // optimistically update the UI before the round-trip lands.
       let nextAction, nextQuiID = 0;
@@ -2158,8 +2329,11 @@ function quiSyncApp() {
     // changed in Qui (or missing there) are never part of the bulk
     // apply: they have their own buttons, so a click on Apply cannot
     // overwrite an edit the user made in Qui. Up-to-date rules have
-    // nothing to send unless the user changed something here.
+    // nothing to send unless the user changed something here. A rule the
+    // maintainer moved waits for its own buttons, and one that belongs
+    // among Global rules this Qui does not give access to cannot be sent.
     planRuleIncluded(rule) {
+      if (rule.action === 'decide' || rule.status === 'global_unavailable') return false;
       if (['changed_in_qui', 'update_and_changed', 'missing_in_qui'].includes(rule.status)) return false;
       if (rule.status === 'up_to_date' && !rule._touched) return false;
       return true;
@@ -2170,8 +2344,11 @@ function quiSyncApp() {
         update_available: 'Update available',
         changed_in_qui: 'Changed in Qui',
         update_and_changed: 'Update + your change',
-        missing_in_qui: 'Missing in Qui',
+        missing_in_qui: rule.maybe_global ? 'Not on the instance' : 'Missing in Qui',
         needs_review: 'Needs review',
+        moved_to_global: 'Now shared as Global',
+        moved_from_global: 'No longer shared as Global',
+        global_unavailable: 'Global rules not available',
       }[rule.status] || '';
     },
 
@@ -2180,17 +2357,24 @@ function quiSyncApp() {
       if (rule.status === 'missing_in_qui' && sug.match_type === 'name' && sug.qui_rule_id) {
         return 'The Qui rule this was linked to no longer exists. "' + (sug.name || rule.name) + '" (#' + sug.qui_rule_id + ') in Qui has the same name, but it differs from what qui-sync last applied, so it was not linked on its own. Pick it in the link column to link to it, or pick "Create new".';
       }
+      if (rule.maybe_global) {
+        return 'This rule is no longer on your instance. qui-sync cannot read your Global rules, so you may have moved it there. Check in Qui before you pick "Create new", or you may get it twice.';
+      }
       return {
         update_available: 'The repo version of this rule changed since it was last applied. Apply to update it.',
         changed_in_qui: 'This rule was changed in Qui since qui-sync last updated it. qui-sync leaves it alone until you choose.',
         update_and_changed: 'The repo has an update for this rule, and the rule was also changed in Qui. qui-sync leaves it alone until you choose.',
         missing_in_qui: 'The Qui rule this was linked to no longer exists. Pick "Create new" in the link column to add it again.',
+        moved_to_global: 'The maintainer now shares this rule as a Global rule. Yours is still on your instance, and qui-sync leaves it alone until you choose.',
+        moved_from_global: 'The maintainer now shares this rule for single instances. Yours is a Global rule, and qui-sync leaves it alone until you choose.',
+        global_unavailable: 'This rule is shared as a Global rule, and qui-sync cannot reach the Global rules in your Qui.',
         needs_review: (rule.conflict && rule.conflict.reason) || 'Your saved changes to this rule cannot be applied to the new repo version.',
       }[rule.status] || '';
     },
 
     ruleStatusClass(rule) {
       if (rule.status === 'changed_in_qui' || rule.status === 'update_and_changed' || rule.status === 'needs_review') return 'badge-amber';
+      if (['moved_to_global', 'moved_from_global', 'global_unavailable'].includes(rule.status)) return 'badge-amber';
       if (rule.status === 'missing_in_qui') return 'badge-red';
       return '';
     },
@@ -2220,7 +2404,7 @@ function quiSyncApp() {
       const ok = await this.confirm({
         title: 'Use the repo\'s version?',
         body: 'Your changes to ' + rule.name + ' in Qui are replaced with the repo\'s version. ' +
-              'Your trackers, enabled state and intervals stay. A backup of the instance is taken first.',
+              'Your trackers, enabled state and intervals stay. A backup is taken first.',
         confirmLabel: 'Use the repo\'s version',
       });
       if (!ok) return;
@@ -2234,6 +2418,7 @@ function quiSyncApp() {
               repo_path: rule.repo_path,
               action: 'update_existing',
               qui_rule_id: rule.qui_rule_id,
+              qui_instance_id: rule.qui_instance_id || 0,
               sort_order_override: rule.sort_order_from === 'override' ? rule.sort_order : null,
               auto_sync: !!rule.auto_sync,
             }],
@@ -2251,6 +2436,187 @@ function quiSyncApp() {
       } finally {
         this.applying[slug] = false;
       }
+    },
+
+    // answerMove carries out the user's answer for a rule the maintainer
+    // moved to or from Global: 'move_to_global', 'keep_in_place', or when
+    // they have the Global rule already, 'use_existing_global'.
+    async answerMove(slug, rule, action) {
+      const plan = this.planBySub[slug];
+      if (!plan) return;
+      if (action === 'use_existing_global') {
+        const ok = await this.confirm({
+          title: 'Use your Global rule?',
+          body: 'You already have a Global rule named ' + rule.name + ' in Qui. ' +
+                'The one on your instance is turned off, and this subscription skips the Global rule, so it is not added twice. ' +
+                'Nothing is deleted. The trackers and intervals of your Global rule apply, so check them in Qui, and that the rule is on. A backup is taken first.',
+          confirmLabel: 'Use my Global rule',
+        });
+        if (!ok) return;
+      }
+      if (action === 'move_to_global') {
+        const ok = await this.confirm({
+          title: 'Move to Global?',
+          body: rule.name + ' moves from your instance to Global in Qui, and a Global rule can run on all your instances. ' +
+                'Your trackers and intervals come along. Qui turns the rule off and places it last when it is moved, ' +
+                'and newer versions of Qui let it run only on this instance at first. ' +
+                'Check in Qui where it runs and turn it on again there. Backups are taken first.',
+          confirmLabel: 'Move to Global',
+        });
+        if (!ok) return;
+      }
+      this.applying[slug] = true;
+      try {
+        const result = await this.apiFetch('/api/subscriptions/' + slug + '/apply', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            qui_instance_id: plan.qui_instance_id,
+            decisions: [this.moveDecision(rule, action)],
+          }),
+        });
+        const failed = (result.failed || [])[0] || (result.needs_review || [])[0];
+        if (failed) {
+          this.toast('error', rule.name + ': ' + (failed.error || (failed.conflict && failed.conflict.reason) || 'not applied'), 20000);
+        } else if (action === 'move_to_global') {
+          this.toast('info', rule.name + ' is now a Global rule. Check in Qui which instances it runs on, then turn it on.', 12000);
+        } else if (action === 'use_existing_global') {
+          this.toast('info', rule.name + ' on your instance is off. Check that your Global rule is on in Qui.', 12000);
+        } else {
+          this.toast('info', rule.name + ' stays where it is, and updates from the repo still reach it.');
+        }
+        await this.planSub(slug);
+      } catch (e) {
+        this.toast('error', 'Apply failed: ' + e.message);
+      } finally {
+        this.applying[slug] = false;
+      }
+    },
+
+    moveDecision(rule, action) {
+      return {
+        repo_path: rule.repo_path,
+        action,
+        moved_from: rule.moved_from,
+        qui_rule_id: action === 'use_existing_global' ? rule.same_global_id : rule.qui_rule_id,
+        auto_sync: !!rule.auto_sync,
+      };
+    },
+
+    // movedRules lists the rules on screen that moved to or from Global
+    // and wait for the user's answer.
+    movedRules(slug) {
+      return this.filteredPlanRules(slug).filter((r) => r.action === 'decide');
+    },
+    skippedByGlobal(slug) {
+      return this.movedRules(slug).filter((r) => r.same_global_skips);
+    },
+
+    // globalAnswers is what "Move all to Global" does with each rule. A
+    // rule whose Global version skips this instance is left waiting.
+    globalAnswers(slug) {
+      return this.movedRules(slug)
+        .filter((r) => r.status === 'moved_to_global' && !r.same_global_skips)
+        .map((r) => ({ rule: r, action: r.same_global_id ? 'use_existing_global' : 'move_to_global' }));
+    },
+
+    async moveAllToGlobal(slug) {
+      const answers = this.globalAnswers(slug);
+      const names = (action) => answers.filter((a) => a.action === action).map((a) => '• ' + a.rule.name).join('\n');
+      const moves = names('move_to_global');
+      const have = names('use_existing_global');
+      const left = this.skippedByGlobal(slug).map((r) => '• ' + r.name).join('\n');
+      const parts = [];
+      if (moves) {
+        parts.push('These move from your instance to Global in Qui, with your trackers and intervals:\n' + moves,
+          'Qui turns a rule off when it is moved, so they stop running until you turn them on again. ' +
+          'Newer versions of Qui let them run only on this instance at first, so check in Qui where they run.');
+      }
+      if (have) parts.push('You already have these as Global rules. The ones on your instance are turned off, and the trackers and intervals of the Global ones apply. Check that those are on:\n' + have);
+      if (left) parts.push('These are left as they are, since your Global rule does not run on this instance:\n' + left);
+      parts.push('Backups are taken first.');
+      const ok = await this.confirm({ title: 'Move all to Global?', body: parts.join('\n\n'), confirmLabel: 'Move all to Global' });
+      if (ok) await this.answerMoves(slug, answers);
+    },
+
+    async keepAllInPlace(slug) {
+      const answers = this.movedRules(slug).map((rule) => ({ rule, action: 'keep_in_place' }));
+      const ok = await this.confirm({
+        title: 'Keep all where they are?',
+        body: 'These rules stay where they are in Qui, and updates from the repo still reach them:\n' +
+              answers.map((a) => '• ' + a.rule.name).join('\n') + '\n\nNothing is changed in Qui now.',
+        confirmLabel: 'Keep all',
+      });
+      if (ok) await this.answerMoves(slug, answers);
+    },
+
+    // answerMoves sends several answers in one Apply, so one backup covers
+    // them all.
+    async answerMoves(slug, answers) {
+      const plan = this.planBySub[slug];
+      if (!plan || !answers.length) return;
+      this.applying[slug] = true;
+      try {
+        const result = await this.apiFetch('/api/subscriptions/' + slug + '/apply', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            qui_instance_id: plan.qui_instance_id,
+            decisions: answers.map((a) => this.moveDecision(a.rule, a.action)),
+          }),
+        });
+        const n = (key) => (result[key] || []).length;
+        const done = [];
+        if (n('moved')) done.push(n('moved') + ' moved to Global, turned off');
+        if (n('skipped')) done.push(n('skipped') + ' turned off on your instance');
+        if (n('kept')) done.push(n('kept') + ' kept where they are');
+        if (done.length) this.toast('info', done.join(', ') + '.' + (n('moved') || n('skipped') ? ' Check your Global rules in Qui, then turn them on.' : ''), 12000);
+        const failed = [...(result.failed || []), ...(result.needs_review || [])];
+        await this.planSub(slug);
+        if (failed.length) {
+          await this.confirm({
+            title: failed.length === 1 ? 'One rule needs a look' : failed.length + ' rules need a look',
+            body: failed.map((f) => '• ' + (f.name || f.repo_path) + ': ' + (f.error || (f.conflict && f.conflict.reason) || 'not applied')).join('\n'),
+            confirmLabel: 'OK',
+            cancelLabel: '',
+          });
+        }
+      } catch (e) {
+        this.toast('error', 'Apply failed: ' + e.message);
+      } finally {
+        this.applying[slug] = false;
+      }
+    },
+
+    // addToInstanceInstead puts a rule shared as Global on the plan's
+    // instance, for a Qui whose Global rules cannot be used. The choice
+    // is remembered; the rule is created by the next Apply.
+    async addToInstanceInstead(slug, rule) {
+      const plan = this.planBySub[slug];
+      if (!plan) return;
+      try {
+        await this.apiFetch('/api/subscriptions/' + slug + '/rules/decision', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repo_path: rule.repo_path, qui_instance_id: plan.qui_instance_id, action: 'create_new', qui_rule_id: 0 }),
+        });
+        await this.planSub(slug);
+      } catch (e) {
+        this.toast('error', 'Save failed: ' + e.message);
+      }
+    },
+
+    // globalNotice is why the Global rules cannot be used, when that holds
+    // back something in this plan.
+    globalNotice(slug) {
+      const plan = this.planBySub[slug];
+      if (!plan || !plan.global_unavailable) return '';
+      const waits = plan.rules.some((r) => this.ruleLocked(r) || r.maybe_global) || (plan.removed || []).some((r) => r.hold === 'global_unknown');
+      return waits ? plan.global_unavailable : '';
+    },
+
+    // ruleLocked: the row waits for one of its own buttons, so its other
+    // controls are off.
+    ruleLocked(rule) {
+      return rule.action === 'decide' || rule.status === 'global_unavailable';
     },
 
     setRulePriority(slug, rule, value) {
@@ -2273,11 +2639,13 @@ function quiSyncApp() {
     // The state path is highlighted in blue; everything else stays in
     // the muted text color so the row doesn't look busy.
     describeMatchSource(rule) {
+      if (rule.action === 'decide') return 'linked to #' + rule.qui_rule_id;
+      if (rule.status === 'global_unavailable') return '';
       if (rule.relinked) return '✓ linked again: the Qui rule has a new id';
       if (rule.status === 'missing_in_qui') {
         const sug = rule.link_suggestion || {};
         if (sug.match_type === 'name' && sug.qui_rule_id) return 'linked rule is gone; same name: #' + sug.qui_rule_id;
-        return 'linked rule is gone';
+        return rule.maybe_global ? 'may be a Global rule now' : 'linked rule is gone';
       }
       if (rule.from_state) return '✓ remembered from last apply';
       const m = (rule.link_suggestion || {}).match_type;
@@ -2294,7 +2662,7 @@ function quiSyncApp() {
     // survives a Plan refresh without requiring an Apply round.
     async setRuleLink(slug, rule, value) {
       const plan = this.planBySub[slug];
-      const instanceID = plan ? plan.qui_instance_id : 0;
+      const instanceID = rule.qui_instance_id || (plan ? plan.qui_instance_id : 0);
       let nextAction, nextQuiID = 0;
       if (value === 'create_new') {
         nextAction = 'create_new';
@@ -2345,7 +2713,9 @@ function quiSyncApp() {
       const counts = { create_new: 0, update_existing: 0, skip: 0 };
       for (const r of included) counts[r.action] = (counts[r.action] || 0) + 1;
       const upToDate = visible.filter((r) => r.status === 'up_to_date' && !r._touched).length;
-      const changed = visible.length - included.length - upToDate;
+      const waiting = visible.filter((r) => this.ruleLocked(r)).length;
+      const changed = visible.length - included.length - upToDate - waiting;
+      const isGlobal = (r) => r.qui_instance_id === this.GLOBAL_ID;
       const touchedLeftOut = visible.filter((r) => r._touched && !this.planRuleIncluded(r)).length;
       const inst = this.instances.find((i) => i.qui_instance_id === plan.qui_instance_id);
       // Apply only sends the visible (filtered) rules. If a category
@@ -2363,8 +2733,10 @@ function quiSyncApp() {
         create: counts.create_new,
         update: counts.update_existing,
         skip: counts.skip,
+        globalCount: included.filter((r) => isGlobal(r) && r.action !== 'skip').length,
         upToDate,
         changed,
+        waiting,
         touchedLeftOut,
         filterActive,
         filterCategory,
@@ -2385,6 +2757,7 @@ function quiSyncApp() {
           repo_path: r.repo_path,
           action: r.action,
           qui_rule_id: r.action === 'update_existing' ? r.qui_rule_id : 0,
+          qui_instance_id: r.qui_instance_id || 0,
           sort_order_override: r.sort_order_from === 'override' ? r.sort_order : null,
           auto_sync: !!r.auto_sync,
         }));
@@ -2524,6 +2897,7 @@ function quiSyncApp() {
     },
 
     async loadRepoStatus() {
+      this.loadRuleFile(); // follows the same changes to the repository
       this.loadingRepoStatus = true;
       try {
         this.repoStatus = await this.apiFetch('/api/repo/status');
@@ -3021,6 +3395,9 @@ function quiSyncApp() {
     // The preview lists rules that left Qui in two groups: deleted ones,
     // which are archived, and ones moved to Global (or that may have
     // been), which are not unless the user ticks them.
+    exportNotices(kind) {
+      return ((this.diff && this.diff.notices) || []).filter((n) => n.kind === kind).map((n) => n.name);
+    },
     archivedList() {
       return ((this.diff && this.diff.removed) || []).filter((e) => !e.moved_to_global && !e.global_unknown);
     },
@@ -3034,7 +3411,9 @@ function quiSyncApp() {
       return [
         {
           key: 'moved', title: 'made Global in Qui', entries: list.filter((e) => !e.global_unknown),
-          text: 'You moved these rules to Global in Qui, and qui-sync cannot share Global rules yet. ' + keep,
+          text: (this.globalRules.shared
+            ? 'You moved these rules to Global in Qui, and they are not included in the Global rules you share. Include them there to move their files along. '
+            : 'You moved these rules to Global in Qui, and your Global rules are not shared. To keep sharing them, click Share Global rules under Published instances. ') + keep,
         },
         {
           key: 'unknown', title: 'deleted or made Global in Qui', entries: unknown,

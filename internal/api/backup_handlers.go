@@ -39,7 +39,7 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 	idStr := r.PathValue("id")
 	instanceID, err := strconv.Atoi(idStr)
 	if idStr == core.GlobalBackupName {
-		instanceID = core.GlobalBackupID
+		instanceID = core.GlobalID
 	} else if err != nil || instanceID <= 0 {
 		writeErr(w, 400, fmt.Errorf("invalid instance id %q", idStr))
 		return
@@ -65,9 +65,9 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleGlobalRules tells the Backup tab whether this Qui has Global
-// rules and how many. A problem reading them comes back as error, so the
-// tab can show that they are not being backed up.
+// handleGlobalRules tells the Backup and Publish tabs whether this Qui has
+// Global rules, how many, and whether they are shared. A problem reading
+// them comes back as error, so the tabs can show it.
 func (s *Server) handleGlobalRules(w http.ResponseWriter, r *http.Request) {
 	client, err := s.newClient()
 	if err != nil {
@@ -78,6 +78,16 @@ func (s *Server) handleGlobalRules(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"supported":  !errors.Is(err, core.ErrGlobalRulesUnsupported),
 		"rule_count": len(rules),
+		"shared":     s.getConfig().ShareGlobalRules,
+	}
+	if state, err := core.LoadMaintainerState(s.getConfig().Paths().State); err == nil {
+		excluded, n := state.ExcludedSnapshot(core.GlobalID), 0
+		for _, rule := range rules {
+			if excluded[rule.ID] {
+				n++
+			}
+		}
+		out["excluded_count"] = n
 	}
 	if err != nil && !errors.Is(err, core.ErrGlobalRulesUnsupported) {
 		out["error"] = err.Error()
@@ -87,7 +97,7 @@ func (s *Server) handleGlobalRules(w http.ResponseWriter, r *http.Request) {
 
 type backupSummary struct {
 	ID         string `json:"id"`          // <instance-id>/<timestamp>, or global/<timestamp>
-	InstanceID int    `json:"instance_id"` // core.GlobalBackupID for the Global rules
+	InstanceID int    `json:"instance_id"` // core.GlobalID for the Global rules
 	Timestamp  string `json:"timestamp"`
 	RuleCount  int    `json:"rule_count"`
 	// Kind is "" for a manual or scheduled snapshot, otherwise
@@ -119,7 +129,7 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 		}
 		instID, err := strconv.Atoi(id.Name())
 		if id.Name() == core.GlobalBackupName {
-			instID, err = core.GlobalBackupID, nil
+			instID, err = core.GlobalID, nil
 		}
 		if err != nil {
 			continue
@@ -184,7 +194,7 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Global && req.InstanceID == 0 && req.TargetInstanceID == 0 && req.Timestamp != "" {
-		req.InstanceID, req.TargetInstanceID = core.GlobalBackupID, core.GlobalBackupID
+		req.InstanceID, req.TargetInstanceID = core.GlobalID, core.GlobalID
 	} else if req.Global || req.InstanceID <= 0 || req.Timestamp == "" || req.TargetInstanceID <= 0 {
 		writeErr(w, 400, fmt.Errorf("instance_id, timestamp, and target_instance_id are required"))
 		return

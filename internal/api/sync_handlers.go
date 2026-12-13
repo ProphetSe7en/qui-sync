@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -116,6 +115,10 @@ func (s *Server) handleAddSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	if !subSlugRegex.MatchString(req.Slug) {
 		writeErr(w, 400, fmt.Errorf("invalid name %q: use lowercase letters, digits, hyphens and underscores only", req.Slug))
+		return
+	}
+	if req.TargetInstanceID < 0 {
+		writeErr(w, 400, fmt.Errorf("invalid instance id %d", req.TargetInstanceID))
 		return
 	}
 	if err := core.ValidateGitURL(req.URL); err != nil {
@@ -371,6 +374,10 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err)
 		return
 	}
+	if req.TargetInstanceID < 0 {
+		writeErr(w, 400, fmt.Errorf("invalid instance id %d", req.TargetInstanceID))
+		return
+	}
 	if err := core.ValidateGitURL(req.URL); err != nil {
 		writeErr(w, 400, err)
 		return
@@ -485,7 +492,7 @@ func (s *Server) handlePlanSubscription(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, err)
 		return
 	}
-	if req.QuiInstanceID == 0 {
+	if req.QuiInstanceID <= 0 {
 		writeErr(w, 400, fmt.Errorf("qui_instance_id is required"))
 		return
 	}
@@ -514,7 +521,7 @@ func (s *Server) handleApplySubscription(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, err)
 		return
 	}
-	if req.QuiInstanceID == 0 {
+	if req.QuiInstanceID <= 0 {
 		writeErr(w, 400, fmt.Errorf("qui_instance_id is required"))
 		return
 	}
@@ -674,6 +681,10 @@ func (s *Server) handleSetRuleDecision(w http.ResponseWriter, r *http.Request) {
 	instanceID := req.QuiInstanceID
 	if instanceID == 0 {
 		instanceID = snap.TargetInstanceID
+	}
+	if instanceID != 0 && !core.ValidTarget(instanceID) {
+		writeErr(w, 400, fmt.Errorf("invalid instance id %d", instanceID))
+		return
 	}
 	// A link change is not a priority change: keep the rule's
 	// sort-order override.
@@ -951,10 +962,9 @@ type quiRuleBrief struct {
 }
 
 func (s *Server) handleListQuiRules(w http.ResponseWriter, r *http.Request) {
-	idStr := r.PathValue("id")
-	instanceID, err := strconv.Atoi(idStr)
-	if err != nil || instanceID <= 0 {
-		writeErr(w, 400, fmt.Errorf("invalid instance id %q", idStr))
+	instanceID, err := ruleSourceID(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 400, err)
 		return
 	}
 	client, err := s.newClient()
@@ -962,7 +972,7 @@ func (s *Server) handleListQuiRules(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
-	rules, err := client.ListAutomations(r.Context(), instanceID)
+	rules, err := client.ListRules(r.Context(), instanceID)
 	if err != nil {
 		writeErr(w, 502, err)
 		return

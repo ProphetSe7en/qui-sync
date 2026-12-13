@@ -37,11 +37,15 @@ type fakeQui struct {
 	// returned for every Global request instead.
 	global       map[int]map[string]any
 	globalStatus int
-	nextID       int
-	requests     []fakeRequest
-	failPUT      map[int]bool // rule id -> PUT returns 500
-	failList     bool         // every list returns 500
-	listCalls    int          // automation list GETs served so far
+	// globalOnly limits a Global rule to one instance.
+	globalOnly map[int]int
+	// failGlobalPUT makes every update of a Global rule fail.
+	failGlobalPUT bool
+	nextID        int
+	requests      []fakeRequest
+	failPUT       map[int]bool // rule id -> PUT returns 500
+	failList      bool         // every list returns 500
+	listCalls     int          // automation list GETs served so far
 	// failListFrom makes list calls fail from this call number on
 	// (counted by listCalls, 1-based); 0 turns it off.
 	failListFrom int
@@ -217,7 +221,26 @@ func (f *fakeQui) serveGlobal(w http.ResponseWriter, r *http.Request, rid string
 		http.NotFound(w, r)
 		return
 	}
-	for _, k := range []string{"willNotRunOn", "id", "createdAt", "updatedAt"} {
+	if r.Method == http.MethodPost && rid == "move" {
+		inst, _ := body["instanceId"].(float64)
+		id, _ := body["ruleId"].(float64)
+		rule := f.rules[int(inst)][int(id)]
+		if rule == nil {
+			http.NotFound(w, r)
+			return
+		}
+		name, _ := rule["name"].(string)
+		for _, g := range f.global {
+			if g["name"] == name {
+				name += " (imported)"
+				break
+			}
+		}
+		f.moveToGlobalLocked(int(inst), int(id), name)
+		writeFakeJSON(w, map[string]any{"sameNameRules": []any{}})
+		return
+	}
+	for _, k := range []string{"willNotRunOn", "id", "instanceId", "createdAt", "updatedAt", "_slug"} {
 		if _, ok := body[k]; ok {
 			http.Error(w, k+": unknown key", http.StatusBadRequest)
 			return
@@ -237,13 +260,23 @@ func (f *fakeQui) serveGlobal(w http.ResponseWriter, r *http.Request, rid string
 		out := make([]map[string]any, 0, len(f.global))
 		for _, id := range sortedIDs(f.global) {
 			rule := cloneMap(f.global[id])
-			rule["willNotRunOn"] = []any{map[string]any{"instanceId": 1, "reason": "offline"}}
+			skips := []any{map[string]any{"instanceId": 1, "instanceName": "one", "requires": "local access"}}
+			if only, ok := f.globalOnly[id]; ok {
+				for inst := range f.rules {
+					if inst != only {
+						skips = append(skips, map[string]any{"instanceId": inst, "instanceName": "other", "excluded": true})
+					}
+				}
+			}
+			rule["willNotRunOn"] = skips
 			out = append(out, rule)
 		}
 		writeFakeJSON(w, out)
 	case r.Method == http.MethodPost && rid == "":
 		f.nextID++
 		save(f.nextID)
+	case r.Method == http.MethodPut && f.failGlobalPUT:
+		http.Error(w, "update failed", http.StatusInternalServerError)
 	case r.Method == http.MethodPut && f.global[id] != nil:
 		save(id)
 	default:
@@ -271,6 +304,10 @@ func (f *fakeQui) addGlobal(rule map[string]any) int {
 func (f *fakeQui) moveToGlobal(inst, id int, name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.moveToGlobalLocked(inst, id, name)
+}
+
+func (f *fakeQui) moveToGlobalLocked(inst, id int, name string) {
 	if f.global == nil {
 		f.global = map[int]map[string]any{}
 	}
@@ -278,8 +315,60 @@ func (f *fakeQui) moveToGlobal(inst, id int, name string) {
 	delete(rule, "instanceId")
 	rule["enabled"] = false
 	rule["name"] = name
+	last := 0.0
+	for _, g := range f.global {
+		if n, ok := g["sortOrder"].(float64); ok && n > last {
+			last = n
+		}
+	}
+	rule["sortOrder"] = last + 1
 	f.global[id] = rule
 	delete(f.rules[inst], id)
+}
+
+// globalRule returns a copy of a Global rule, or nil when it is gone.
+func (f *fakeQui) globalRule(id int) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.global[id] == nil {
+		return nil
+	}
+	return cloneMap(f.global[id])
+}
+
+// globalRules returns copies of every Global rule.
+func (f *fakeQui) globalRules() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []map[string]any
+	for _, id := range sortedIDs(f.global) {
+		out = append(out, cloneMap(f.global[id]))
+	}
+	return out
+}
+
+// editGlobal changes fields of a Global rule as a user would in Qui.
+func (f *fakeQui) editGlobal(id int, fields map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k, v := range fields {
+		f.global[id][k] = v
+	}
+}
+
+// withGlobal makes the fake a Qui that has Global rules, none set up.
+func (f *fakeQui) withGlobal() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.global == nil {
+		f.global = map[int]map[string]any{}
+	}
+}
+
+func (f *fakeQui) setGlobalStatus(code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.globalStatus = code
 }
 
 // nextUpdatedAt returns a new updatedAt for each save, as Qui does, so
@@ -318,6 +407,9 @@ func (f *fakeQui) addRule(inst int, rule map[string]any) int {
 	cp["id"] = id
 	cp["instanceId"] = inst
 	cp["createdAt"] = "2026-01-01T00:00:00Z"
+	if f.rules[inst] == nil {
+		f.rules[inst] = map[int]map[string]any{}
+	}
 	f.rules[inst][id] = cp
 	return id
 }

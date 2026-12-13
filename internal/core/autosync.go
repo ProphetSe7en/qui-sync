@@ -118,6 +118,10 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 			log.Printf("[auto-sync] plan %s: %v", slug, err)
 			continue
 		}
+		// The plan may have given a rule's settings a new repo path.
+		if sub = state.SubscriptionSnapshot(slug); sub == nil {
+			continue
+		}
 
 		// Build decisions for auto-apply this tick. Three categories
 		// of rule funnel in here:
@@ -140,7 +144,7 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 		// the rule auto-applied later just because the maintainer
 		// pushed an update to it.
 		var decisions []SyncApplyDecision
-		var changedInQui []string
+		var changedInQui, waiting []string
 		for _, pr := range plan.Rules {
 			entry := sub.Rules[pr.RepoPath]
 			if entry != nil && entry.LinkedAction == "skip" {
@@ -165,8 +169,11 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 					changedInQui = append(changedInQui, pr.RepoPath)
 					continue
 				default:
-					// missing_in_qui, needs_review: nothing auto-sync
-					// can do; the Subscribe tab shows them.
+					// missing_in_qui, needs_review, a rule moved to or
+					// from the Global folder, or Global rules out of
+					// reach: nothing auto-sync can do. The Subscribe
+					// tab shows them.
+					waiting = append(waiting, pr.RepoPath)
 					continue
 				}
 			}
@@ -182,14 +189,11 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 			if !pr.FromState && pr.Action != "create_new" {
 				continue
 			}
-			// Filter by target category if set.
-			if sub.TargetCategory != "" && pr.Category != sub.TargetCategory {
-				continue
-			}
 			decisions = append(decisions, SyncApplyDecision{
-				RepoPath:  pr.RepoPath,
-				Action:    pr.Action,
-				QuiRuleID: pr.QuiRuleID,
+				RepoPath:      pr.RepoPath,
+				Action:        pr.Action,
+				QuiRuleID:     pr.QuiRuleID,
+				QuiInstanceID: pr.QuiInstanceID,
 				// Persist AutoSync=true on auto-created new rules so
 				// future maintainer changes also flow through without
 				// the user having to revisit the Plan UI.
@@ -211,7 +215,7 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 		// spam Qui with no-op PUTs or fire duplicate notifications.
 		var deactivate []string
 		for _, rem := range plan.Removed {
-			if !rem.AutoSync || rem.AlreadyDeactivated {
+			if !rem.AutoSync || rem.AlreadyDeactivated || rem.Hold != "" {
 				continue
 			}
 			deactivate = append(deactivate, rem.RepoPath)
@@ -219,6 +223,9 @@ func (w *AutoSyncWorker) runOnce(ctx context.Context) {
 
 		if len(changedInQui) > 0 {
 			log.Printf("[auto-sync] %s: %d rule(s) changed in Qui, left as they are: %s", slug, len(changedInQui), strings.Join(changedInQui, ", "))
+		}
+		if len(waiting) > 0 {
+			log.Printf("[auto-sync] %s: %d rule(s) need a look in the Subscribe tab, left as they are: %s", slug, len(waiting), strings.Join(waiting, ", "))
 		}
 		if len(decisions) == 0 && len(deactivate) == 0 {
 			log.Printf("[auto-sync] %s: pulled %s, no auto-sync rules with changes", slug, newSHA[:7])

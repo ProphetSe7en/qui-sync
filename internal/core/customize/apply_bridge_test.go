@@ -148,3 +148,12 @@ func formatOpsForTest(ops []Op) string {
 	b, _ := json.MarshalIndent(ops, "  ", "  ")
 	return string(b)
 }
+
+// Which instances a Global rule runs on is never an edit to the rule.
+func TestDiffBridgeIgnoresInstanceSelection(t *testing.T) {
+	ops, err := DiffBridge([]byte(`{"name":"A","sortOrder":1}`),
+		[]byte(`{"id":3,"name":"A","sortOrder":1,"willNotRunOn":[],"instanceSelection":{"mode":"only","instances":[{"key":"k"}]}}`))
+	if err != nil || len(ops) != 0 {
+		t.Errorf("ops = %+v, err = %v", ops, err)
+	}
+}

@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.6.16-dev
+
+### Added
+
+- **Share Global rules.** Click **Share Global rules** under Published instances to publish the rules you keep under Global in Qui. They get a folder of their own, `global`, and you choose which ones to include, as for an instance. It is off until you turn it on.
+- **Subscribe to Global rules.** Rules shared as Global are added to your own Global rules, switched off, and the plan shows which ones they are. If your Qui is older than 1.38, or your API key is limited to certain instances, you can add them to one instance instead.
+- **Rules that move to or from Global.** When someone you subscribe to makes a rule Global, yours stays on your instance until you choose **Move to Global** or **Keep on my instance**. Your trackers and intervals come along when it moves. If you already have the Global rule, from another subscription for example, **Use my Global rule** avoids a second copy. Newer versions of Qui let a moved rule run only on the instance it came from, so check which instances it runs on before you turn it on. When several rules move at once, you can answer for all of them with **Move all to Global** or **Keep all where they are**.
+- **Import file for Qui.** qui-sync can put all your shared rules in one file, `qui-workflows.json`, that people without qui-sync import straight into Qui 1.38 or newer. Rules that are the same in all your folders go in once, as Global rules. Download it from the Publish tab, or add it to your repository and let exports update it. The list of how the rules are divided also helps you find rules of your own that could be Global. Compare their trackers and paths in Qui first, since those are not in the shared files.
+- **A heads-up in the preview** when a Global rule runs on only some of your instances, since that choice is not shared. A rule with a condition on one of your own instances is not published.
+
+### Changed
+
+- **A shared rule you make Global in Qui keeps being shared** when you share your Global rules. Its file moves to the `global` folder instead of being left behind or archived.
+- **Each version has its own image tag**, such as `0.6.16-dev`, next to `dev`. You can stay on a version or go back to it.
+- **The folder name `global` is kept for Global rules.** An instance can no longer be given that name.
+
+**Before you share Global rules:** ask your subscribers to update qui-sync first. An older version adds them to a single instance, and sees a rule that moved as one removed and one new.
+
+**Going back to an older version:** v0.6.15 and earlier cannot read the data this version saves. Your data from before the update is kept automatically, and qui-sync tells you where the first time you open it. The [how-to guide](docs/how-to.md#i-want-to-go-back-to-the-previous-version) has the steps.
+
 ## v0.6.15-dev
 
 ### Added

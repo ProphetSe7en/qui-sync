@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -25,7 +26,27 @@ type ExportDiff struct {
 	// going through Qui, such as a merged pull request. Export leaves
 	// them as they are; see incoming.go. They are not part of Empty.
 	Incoming []DiffEntry
+	// Notices say what does not carry over when a Global rule is tied to
+	// the user's own instances. They are not part of Empty.
+	Notices []ExportNotice
 }
+
+// ExportNotice is about one Global rule in this run.
+type ExportNotice struct {
+	QuiID int    `json:"qui_id"`
+	Name  string `json:"name"`
+	// Kind is NoticeInstanceCondition or NoticeLimited.
+	Kind string `json:"kind"`
+}
+
+const (
+	// The rule has a condition on one of the user's instances. It names
+	// that instance and cannot work in another Qui, so it is not written.
+	NoticeInstanceCondition = "instance_condition"
+	// The rule runs on only some of the user's instances. It is written
+	// without that choice, which means nothing in another Qui.
+	NoticeLimited = "limited"
+)
 
 type DiffEntry struct {
 	Slug          string
@@ -183,6 +204,28 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 		return nil, err
 	}
 
+	// Read the Global rules before anything is written: an error halfway
+	// would leave rule files behind that no commit covers.
+	var globals map[int]Automation
+	var globalsErr error
+	globalsChecked := false
+	var globalRules []Automation
+	if cfg.ShareGlobalRules && !state.IsInstanceExcluded(GlobalID) {
+		if err := cfg.CheckGlobalFolder(); err != nil {
+			return nil, err
+		}
+		if err := CheckGlobalFolderFree(paths.Repo); err != nil {
+			return nil, err
+		}
+		if globalRules, err = client.ListGlobalAutomations(ctx); err != nil {
+			return nil, fmt.Errorf("Global rules are set to be shared, but could not be read: %w", err)
+		}
+		globals, globalsChecked = map[int]Automation{}, true
+		for _, g := range globalRules {
+			globals[g.ID] = g
+		}
+	}
+
 	diff := &ExportDiff{}
 	// Rule files state points at before this run changes anything. The
 	// scan for rule files nobody tracks skips these.
@@ -198,7 +241,7 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 	// rule now owns this file" (a removal the user has to be told about).
 	claimed := map[string]string{}
 
-	for _, inst := range cfg.ExportInstances {
+	for _, inst := range cfg.PublishSources() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -210,9 +253,11 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 		seen[inst.QuiInstanceID] = map[int]bool{}
 		stateDirty := false
 
-		rules, err := client.ListAutomations(ctx, inst.QuiInstanceID)
-		if err != nil {
-			return nil, fmt.Errorf("list automations (instance %d): %w", inst.QuiInstanceID, err)
+		rules := globalRules
+		if inst.QuiInstanceID != GlobalID {
+			if rules, err = client.ListAutomations(ctx, inst.QuiInstanceID); err != nil {
+				return nil, fmt.Errorf("list automations (instance %d): %w", inst.QuiInstanceID, err)
+			}
 		}
 
 		// State entries whose rule is gone from Qui, keyed by name. A rule
@@ -234,7 +279,11 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 			// well: the include list is built from the previous preview, so
 			// a rule recreated since then can be filtered out while a dead
 			// entry still points at the file it owns.
-			if !opts.isIncluded(inst.QuiInstanceID, r.ID) {
+			unshareable := inst.QuiInstanceID == GlobalID && hasInstanceCondition(r.Raw)
+			if unshareable {
+				diff.Notices = append(diff.Notices, ExportNotice{QuiID: r.ID, Name: r.Name, Kind: NoticeInstanceCondition})
+			}
+			if unshareable || !opts.isIncluded(inst.QuiInstanceID, r.ID) {
 				seen[inst.QuiInstanceID][r.ID] = true
 				known[filepath.Join(paths.Repo, inst.Category, RuleFilename(r.Name)+".json")] = true
 				if skipped, found := state.Lookup(inst.QuiInstanceID, r.ID); found {
@@ -249,6 +298,9 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 			ruleComment := opts.Comments[ruleKey(inst.QuiInstanceID, r.ID)]
 
 			// Resolve slug: reuse from state, else assign a new unique one.
+			if inst.QuiInstanceID == GlobalID && adoptMovedToGlobal(cfg, state, r, claimed) {
+				stateDirty = true
+			}
 			entry, ok := state.Lookup(inst.QuiInstanceID, r.ID)
 			var slug string
 			var oldCategory string
@@ -327,7 +379,12 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 			renamed := entry != nil && entry.LastName != r.Name
 			oldPath := ""
 			if oldCategory != "" && oldCategory != inst.Category {
-				oldPath = filepath.Join(paths.Repo, oldCategory, RuleFilename(r.Name)+".json")
+				// The old file has the name the rule was published under.
+				oldName := entry.LastName
+				if oldName == "" {
+					oldName = r.Name
+				}
+				oldPath = filepath.Join(paths.Repo, oldCategory, RuleFilename(oldName)+".json")
 			} else if renamed && RuleFilename(entry.LastName) != RuleFilename(r.Name) {
 				// Pure rename within the same category — the old filename
 				// is now orphaned on disk. Track it so the backup+remove
@@ -364,9 +421,7 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 			// further down, once it is clear the two differ.
 			if entry != nil && !opts.Overwrite[ruleKey(inst.QuiInstanceID, r.ID)] {
 				if in := movedOnInRepo(ctx, paths.Repo, inst, r, entry, slug, path, exists, oldPath, oldData, fileJSON); in != nil {
-					if in.File != filepath.Base(path) {
-						known[filepath.Join(paths.Repo, inst.Category, in.File)] = true
-					}
+					known[filepath.Join(paths.Repo, in.Category, in.File)] = true
 					diff.Incoming = append(diff.Incoming, *in)
 					diff.Renamed = dropRuleEntry(diff.Renamed, inst.QuiInstanceID, r.ID)
 					diff.Moved = dropRuleEntry(diff.Moved, inst.QuiInstanceID, r.ID)
@@ -499,6 +554,13 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					return nil, err
 				}
+				// Marked before the first file, so a run that stops early
+				// never leaves Global rules in an unmarked folder.
+				if inst.QuiInstanceID == GlobalID {
+					if err := writeGlobalMarker(paths.Repo); err != nil {
+						return nil, err
+					}
+				}
 				if err := os.WriteFile(path, fileJSON, 0o644); err != nil {
 					return nil, fmt.Errorf("write %s: %w", path, err)
 				}
@@ -516,13 +578,8 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 		}
 	}
 
-	// Global rules, fetched when the first missing rule turns up.
-	var globals map[int]Automation
-	var globalsErr error
-	globalsChecked := false
-
 	// Detect removals: anything in state for a scanned instance that wasn't seen.
-	for _, inst := range cfg.ExportInstances {
+	for _, inst := range cfg.PublishSources() {
 		// Instance-level excludes skip the removal scan too.
 		if state.IsInstanceExcluded(inst.QuiInstanceID) {
 			continue
@@ -602,7 +659,9 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 				continue
 			}
 			moved, unknown := false, ""
-			if !excluded {
+			if !excluded && inst.QuiInstanceID != GlobalID {
+				// Fetched when the first missing rule turns up, unless
+				// they are shared and already read.
 				if !globalsChecked {
 					globals, globalsErr = globalRulesByID(ctx, client)
 					globalsChecked = true
@@ -690,9 +749,18 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 		}
 	}
 
+	// The rules are written already, so a problem here does not stop them
+	// from being committed.
+	if cfg.RuleFile && !dryRun && !diff.Empty() {
+		if err := writeRuleFile(paths.Repo, ruleFileSkips(cfg, state)); err != nil {
+			log.Printf("[export] update %s: %v", RuleFileName, err)
+		}
+	}
+
 	// Deterministic order in reports.
 	sortDiffSlices(diff)
 
+	diff.Notices = append(diff.Notices, limitedNotices(diff, globalRules)...)
 	return diff, nil
 }
 

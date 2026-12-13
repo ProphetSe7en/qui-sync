@@ -41,6 +41,8 @@ var noiseFields = []string{
 	"_description",
 	"createdAt",
 	"updatedAt",
+	"instanceSelection", // which instances a Global rule runs on
+	"willNotRunOn",
 }
 
 // autoPreservedFields mirrors core.DefaultPreservedFields() — top-level

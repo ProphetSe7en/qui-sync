@@ -53,6 +53,11 @@ type Server struct {
 }
 
 func NewServer(cfgPath string, cfg *core.Config, staticFS fs.FS, version string) (*Server, error) {
+	// Before anything below can save. If this fails, the first save still
+	// makes a copy when there is none from an earlier upgrade.
+	if err := core.KeepStateBeforeUpgrade(cfg.Paths().State); err != nil {
+		log.Printf("%v", err)
+	}
 	consumerState, err := core.LoadConsumerState(cfg.Paths().State)
 	if err != nil {
 		return nil, err
@@ -158,6 +163,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	// API.
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/version", s.handleVersion)
+	mux.HandleFunc("GET /api/upgrade-notice", s.handleUpgradeNotice)
+	mux.HandleFunc("DELETE /api/upgrade-notice", s.handleDismissUpgradeNotice)
 	mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	mux.HandleFunc("POST /api/config/reload", s.handleReloadConfig)
 	mux.HandleFunc("GET /api/instances", s.handleListInstances)
@@ -175,6 +182,10 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/excludes", s.handleSetExclude)
 	mux.HandleFunc("PUT /api/excludes/instance", s.handleSetInstanceExclude)
 	mux.HandleFunc("PUT /api/instances/{id}/category", s.handleRenameCategory)
+	mux.HandleFunc("PUT /api/config/share-global-rules", s.handleShareGlobalRules)
+	mux.HandleFunc("GET /api/rule-file", s.handleGetRuleFile)
+	mux.HandleFunc("GET /api/rule-file/download", s.handleDownloadRuleFile)
+	mux.HandleFunc("PUT /api/rule-file", s.handleSetRuleFile)
 	mux.HandleFunc("PUT /api/sort-order", s.handleSetSortOrder)
 	mux.HandleFunc("POST /api/sort-order/reset", s.handleResetSortOrders)
 
