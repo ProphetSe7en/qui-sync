@@ -128,7 +128,8 @@ function quiSyncApp() {
     ruleFile: { name: 'qui-workflows.json', enabled: false, exists: false },
     savingRuleFile: false,
     showRuleFile: false,
-    globalRules: { supported: false, shared: false, rule_count: 0, excluded_count: 0, error: '' },
+    // checked is false until Qui has answered.
+    globalRules: { checked: false, supported: false, shared: false, rule_count: 0, excluded_count: 0, error: '' },
     // GLOBAL_ID stands in for an instance id where a list holds the rules
     // of an instance or Qui's Global rules. The server uses the same id.
     GLOBAL_ID: -1,
@@ -342,6 +343,7 @@ function quiSyncApp() {
 
     async loadInstances() {
       this.loading.instances = true;
+      this.loadGlobalRules();
       try {
         this.instances = await this.apiFetch('/api/instances');
         // Pre-init per-instance reactive keys for backup + export.
@@ -385,6 +387,12 @@ function quiSyncApp() {
         ping: this.globalRules.error ? 'fail' : 'ok',
         ping_error: this.globalRules.error,
       }];
+    },
+
+    // noGlobalRulesInQui: Qui answers, but is too old to have Global rules.
+    noGlobalRulesInQui() {
+      return this.globalRules.checked && !this.globalRules.supported && !this.globalRules.shared
+        && this.instances.some((i) => i.ping === 'ok');
     },
 
     setExcludedCount(instanceId, fn) {
@@ -1268,6 +1276,7 @@ function quiSyncApp() {
       try {
         const g = await this.apiFetch('/api/backup/global');
         this.globalRules = {
+          checked: true,
           supported: !!g.supported,
           shared: !!g.shared,
           rule_count: g.rule_count || 0,

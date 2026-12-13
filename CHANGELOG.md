@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6.17-dev
+
+### Changed
+
+- **The Publish tab tells you when your Qui is too old for Global rules.** Before, the Global rules row was just missing. The note says which version you need.
+
+### Fixed
+
+- **Refresh under Published instances now updates the Global rules too.** After updating Qui, you had to reload the page before they showed up.
+
 ## v0.6.16-dev
 
 ### Added
