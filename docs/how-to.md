@@ -199,7 +199,7 @@ Click **Exclude instance** on the instance row. All rules from that instance are
 
 ### Sharing Global rules
 
-Qui 1.38 added Global rules, which can run on all your instances. To share them, go to the Publish tab and click **Share Global rules** on the Global rules row, last under Published instances. If your Qui is older than 1.38, a note there says so. Update Qui and click **Refresh**.
+Qui 1.38 added Global rules, which can run on all your instances. To share them, go to the Publish tab and click **Share Global rules** on the Global rules row, first under Published instances. If your Qui is older than 1.38, a note under the list says so. Update Qui and click **Refresh**.
 
 1. **Ask your subscribers to update first.** They need qui-sync v0.6.16 and Qui 1.38, or newer, to get the rules as Global rules. An older qui-sync adds them to a single instance, and sees a rule that moved as one removed and one new.
 2. **Choose the rules.** The list opens with every Global rule included. Untick the ones you want to keep to yourself. A rule you already excluded on an instance stays excluded after you make it Global.

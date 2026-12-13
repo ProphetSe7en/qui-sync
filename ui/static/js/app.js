@@ -372,11 +372,11 @@ function quiSyncApp() {
       return id === this.GLOBAL_ID ? 'global' : id;
     },
 
-    // publishRows is what "Published instances" lists: the instances, and
-    // last the Global rules when Qui has them or they are shared already.
+    // publishRows is what "Published instances" lists: first the Global
+    // rules, as in Qui, when Qui has them or they are shared already.
     publishRows() {
       if (!this.globalRules.supported && !this.globalRules.shared) return this.instances;
-      return [...this.instances, {
+      return [{
         global: true,
         shared: this.globalRules.shared,
         qui_instance_id: this.GLOBAL_ID,
@@ -386,7 +386,7 @@ function quiSyncApp() {
         excluded_count: this.globalRules.excluded_count,
         ping: this.globalRules.error ? 'fail' : 'ok',
         ping_error: this.globalRules.error,
-      }];
+      }, ...this.instances];
     },
 
     // noGlobalRulesInQui: Qui answers, but is too old to have Global rules.

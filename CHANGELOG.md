@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.18-dev
+
+### Changed
+
+- **Global rules are now first under Published instances,** the same place as in Qui and on the Backup tab.
+
 ## v0.6.17-dev
 
 ### Changed
