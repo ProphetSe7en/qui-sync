@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,8 +18,12 @@ import (
 const BackupTimestampLayout = "2006-01-02_15-04-05"
 
 // InstanceBackupDir returns the <data-volume>/backups-full/<instance-id>/
-// root where that instance's snapshots are stored.
+// root where that instance's snapshots are stored. GlobalBackupID gives
+// <data-volume>/backups-full/global/.
 func InstanceBackupDir(cfg *Config, instanceID int) string {
+	if instanceID == GlobalBackupID {
+		return filepath.Join(cfg.Paths().FullBackups, GlobalBackupName)
+	}
 	return filepath.Join(cfg.Paths().FullBackups, strconv.Itoa(instanceID))
 }
 
@@ -34,10 +39,14 @@ func InstanceBackupDir(cfg *Config, instanceID int) string {
 // cleanup pass can sweep — the finished list never contains partial
 // snapshots.
 //
+// With GlobalBackupID it backs up the Global rules instead. When there
+// are none it writes nothing and returns ErrNoGlobalRules, so a Qui that
+// does not use them gets no row of empty snapshots.
+//
 // Used by both the manual "Backup now" button and the background
 // scheduler so the on-disk shape is identical regardless of trigger.
 func CreateBackup(ctx context.Context, cfg *Config, client *QuiClient, instanceID int) (dir string, ruleCount int, err error) {
-	if instanceID <= 0 {
+	if instanceID <= 0 && instanceID != GlobalBackupID {
 		return "", 0, fmt.Errorf("invalid instance id %d", instanceID)
 	}
 	// Serialise concurrent CreateBackup calls for the same instance so
@@ -47,16 +56,43 @@ func CreateBackup(ctx context.Context, cfg *Config, client *QuiClient, instanceI
 	mu := lockForInstanceBackup(instanceID)
 	mu.Lock()
 	defer mu.Unlock()
-	rules, err := client.ListAutomations(ctx, instanceID)
-	if err != nil {
+	var rules []Automation
+	if instanceID == GlobalBackupID {
+		rules, err = client.ListGlobalAutomations(ctx)
+		if err == nil && len(rules) == 0 {
+			err = ErrNoGlobalRules
+		}
+		if err != nil {
+			return "", 0, fmt.Errorf("Global rules: %w", err)
+		}
+	} else if rules, err = client.ListAutomations(ctx, instanceID); err != nil {
 		return "", 0, fmt.Errorf("list automations (instance %d): %w", instanceID, err)
 	}
 	dir, err = writeSnapshotLocked(ctx, cfg, instanceID, rules, BackupKindScheduled)
+	if errors.Is(err, errBackupExists) && takenJustNow(dir) {
+		// Two schedules set to the same time that cover the same
+		// instance, or the Global rules, which every schedule covers,
+		// both get here in the same second. The first one's snapshot
+		// serves both.
+		return dir, len(rules), nil
+	}
 	if err != nil {
 		return "", 0, err
 	}
 	return dir, len(rules), nil
 }
+
+// takenJustNow reports whether a snapshot was written moments ago. When
+// the clocks go back, an hourly schedule meets its own name from an hour
+// earlier, and that snapshot does not count as a new backup.
+func takenJustNow(dir string) bool {
+	info, err := os.Stat(dir)
+	return err == nil && time.Since(info.ModTime()).Abs() < time.Minute
+}
+
+// errBackupExists is returned, with the path of the existing snapshot,
+// when a scheduled snapshot was already taken in the same second.
+var errBackupExists = errors.New("backup already exists")
 
 // writeSnapshotLocked writes rules as one snapshot directory named
 // after the current time and kind. The caller holds the instance's
@@ -78,8 +114,10 @@ func writeSnapshotLocked(ctx context.Context, cfg *Config, instanceID int, rules
 		seq = nextBackupSeq(base, ts)
 	}
 	finalDir := filepath.Join(base, backupDirName(ts, seq, kind))
-	if _, statErr := os.Lstat(finalDir); !os.IsNotExist(statErr) {
-		return "", fmt.Errorf("backup %s already exists", filepath.Base(finalDir))
+	if _, statErr := os.Lstat(finalDir); statErr == nil {
+		return finalDir, fmt.Errorf("%w: %s", errBackupExists, filepath.Base(finalDir))
+	} else if !os.IsNotExist(statErr) {
+		return "", fmt.Errorf("check backup dir: %w", statErr)
 	}
 	tmpDir := finalDir + ".tmp"
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
@@ -150,14 +188,13 @@ func ListInstanceBackups(cfg *Config, instanceID int) ([]string, error) {
 //   - If keepLastN > 0, the newest keepLastN snapshots are always kept
 //     regardless of age.
 //   - If retentionDays > 0, snapshots older than that age are candidates
-//     for removal — but only beyond the keepLastN floor.
+//     for removal, but only beyond the keepLastN floor.
+//   - If retentionDays is 0, nothing is ever removed, whatever
+//     keepLastN says.
 //   - Both rules combine: "delete snapshots older than retentionDays AND
 //     outside the keepLastN most recent".
-//
-// When both settings are zero, the function is a no-op — nothing gets
-// pruned, matching prior manual-backup-only behaviour.
 func PruneInstanceBackups(cfg *Config, instanceID int, retentionDays, keepLastN int, now time.Time) ([]string, error) {
-	if retentionDays <= 0 && keepLastN <= 0 {
+	if retentionDays <= 0 {
 		return nil, nil
 	}
 	all, err := ListInstanceBackups(cfg, instanceID)
@@ -181,18 +218,14 @@ func PruneInstanceBackups(cfg *Config, instanceID int, retentionDays, keepLastN 
 		if keepLastN > 0 && i < keepLastN {
 			continue
 		}
-		if retentionDays <= 0 {
-			// keepLastN alone: evict everything past the floor.
-		} else {
-			t, err := time.Parse(BackupTimestampLayout, ts)
-			if err != nil {
-				// Unparseable timestamp — leave it alone, don't risk
-				// deleting a snapshot we can't date.
-				continue
-			}
-			if now.Sub(t) <= time.Duration(retentionDays)*24*time.Hour {
-				continue // within retention window
-			}
+		t, err := time.Parse(BackupTimestampLayout, ts)
+		if err != nil {
+			// Unparseable timestamp: leave it alone, don't risk
+			// deleting a snapshot we can't date.
+			continue
+		}
+		if now.Sub(t) <= time.Duration(retentionDays)*24*time.Hour {
+			continue // within retention window
 		}
 		if err := os.RemoveAll(filepath.Join(InstanceBackupDir(cfg, instanceID), ts)); err != nil {
 			return deleted, fmt.Errorf("remove %s: %w", ts, err)
@@ -220,6 +253,9 @@ func PruneAllBackups(cfg *Config, retentionDays, keepLastN int, now time.Time) (
 			continue
 		}
 		id, err := strconv.Atoi(e.Name())
+		if e.Name() == GlobalBackupName {
+			id, err = GlobalBackupID, nil
+		}
 		if err != nil {
 			continue
 		}

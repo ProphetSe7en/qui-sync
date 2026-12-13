@@ -149,7 +149,8 @@ type BackupSchedule struct {
 	// schedule's snapshots. Snapshots older than RetentionDays are
 	// candidates for deletion, but only beyond the KeepLastN floor —
 	// the two rules combine so we never drop below the recent-N safety
-	// net even when every snapshot is past retention.
+	// net even when every snapshot is past retention. 0 means nothing
+	// is ever deleted.
 	RetentionDays int `yaml:"retention_days" json:"retention_days"`
 
 	// KeepLastN is the minimum number of snapshots kept per instance

@@ -243,12 +243,26 @@ Full 1:1 snapshots of every automation in a Qui instance, including trackers, en
 
 Backup tab → click **Backup now** on an instance row. qui-sync writes a timestamped snapshot to `/data/backups-full/<instance-id>/<timestamp>/` with one JSON file per rule.
 
+### Global rules
+
+Qui 1.38 added Global rules, which belong to no instance and run on all of them. They have their own row, **Global rules**, under Manual backup, and every schedule backs them up along with its instances. Snapshots go to `/data/backups-full/global/<timestamp>/`. The row does not show on an older Qui.
+
+Global rules are restored as Global rules. They cannot be restored into a single instance, or the other way around. A rule that was on in the backup is turned on again, and it runs on every instance.
+
+If the row says **Not backed up**, qui-sync could not read the rules, and the row says why. Qui does not give Global rules to an API key that is limited to certain instances, so use a key without that limit. Schedules also report a failed backup until the key can read them.
+
+**If you use Move to Global in Qui:**
+
+- **Restoring an older backup** of the instance leaves that rule out and tells you, since it would otherwise exist both on the instance and as a Global rule. If you gave the Global rule a new name afterwards, qui-sync does not recognise it and creates the old rule on the instance again.
+- **Publish** lists a shared rule under **made Global in Qui** and leaves the shared version in the repository as it is. Tick the rule to archive it. qui-sync cannot share Global rules yet.
+- **If qui-sync cannot read your Global rules,** it cannot tell a moved rule from a deleted one. Publish then lists the rule under **deleted or made Global in Qui**, also unticked, and a restore creates the rule and warns you to look for duplicates.
+
 ### Scheduled backups
 
 Settings tab → **Backup** panel:
 
 - **Schedule**: how often the background worker snapshots every configured instance. Choose off / 6h / 12h / 24h / 3d / 7d. Default is off.
-- **Retention days**: snapshots older than this are pruned after the next run. 0 = never expire by age.
+- **Retention days**: snapshots older than this are pruned after the next run. 0 = never delete, whatever Keep last N says.
 - **Keep last N**: minimum number of snapshots kept per instance regardless of age. 0 = no minimum.
 - **Gitignored**: keeps backups out of any git commits in the share-repo.
 

@@ -53,7 +53,15 @@ type DiffEntry struct {
 	DeletedInRepo bool `json:"deleted_in_repo,omitempty"`
 	// RenamedInRepo: the published file was renamed in the repository;
 	// File is the new name.
-	RenamedInRepo bool   `json:"renamed_in_repo,omitempty"`
+	RenamedInRepo bool `json:"renamed_in_repo,omitempty"`
+	// MovedToGlobal, on a Removed entry: the rule left this instance
+	// because it was made a Global rule in Qui, not because it was
+	// deleted. Its file is archived only when ArchiveMoved names it.
+	MovedToGlobal bool `json:"moved_to_global,omitempty"`
+	// GlobalUnknown, on a Removed entry: why qui-sync could not read the
+	// Global rules, so the rule may have been deleted or moved there. It
+	// is treated like a moved rule.
+	GlobalUnknown string `json:"global_unknown,omitempty"`
 	File          string `json:"file,omitempty"`
 }
 
@@ -102,6 +110,12 @@ type ExportOptions struct {
 	// alone and reported in ExportDiff.Incoming. A key here counts as
 	// included.
 	Overwrite map[string]bool
+
+	// ArchiveMoved lists rules, keyed like Include, that left their
+	// instance for Global, or may have, and whose file the user chose to
+	// archive. Include is not enough: the key may be there because the
+	// preview showed an update, and the rule was moved after that.
+	ArchiveMoved map[string]bool
 }
 
 // RuleKey returns the stable identifier for a rule across the
@@ -502,6 +516,11 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 		}
 	}
 
+	// Global rules, fetched when the first missing rule turns up.
+	var globals map[int]Automation
+	var globalsErr error
+	globalsChecked := false
+
 	// Detect removals: anything in state for a scanned instance that wasn't seen.
 	for _, inst := range cfg.ExportInstances {
 		// Instance-level excludes skip the removal scan too.
@@ -582,10 +601,31 @@ func RunExport(ctx context.Context, cfg *Config, client *QuiClient, opts ExportO
 				}
 				continue
 			}
+			moved, unknown := false, ""
+			if !excluded {
+				if !globalsChecked {
+					globals, globalsErr = globalRulesByID(ctx, client)
+					globalsChecked = true
+				}
+				// Not a reason to stop: rule files are already written at
+				// this point, and stopping would leave them uncommitted.
+				if globalsErr != nil {
+					unknown = globalsErr.Error()
+				}
+				_, moved = globals[quiID]
+			}
+			// Archiving the file takes the rule away from everyone who
+			// subscribes, so a move is not enough: the preview lists it,
+			// and a real run needs it ticked.
+			if (moved || unknown != "") && !dryRun && !opts.ArchiveMoved[ruleKey(inst.QuiInstanceID, quiID)] {
+				continue
+			}
 			diff.Removed = append(diff.Removed, DiffEntry{
 				Slug: entry.Slug, Category: entry.Category, Name: entry.LastName, QuiID: quiID,
-				InstanceID: inst.QuiInstanceID,
-				Comment:    opts.Comments[ruleKey(inst.QuiInstanceID, quiID)],
+				InstanceID:    inst.QuiInstanceID,
+				Comment:       opts.Comments[ruleKey(inst.QuiInstanceID, quiID)],
+				MovedToGlobal: moved,
+				GlobalUnknown: unknown,
 			})
 			if !dryRun {
 				// path + fileExists already computed above. Re-confirm the

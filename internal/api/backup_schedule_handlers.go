@@ -321,6 +321,14 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 		results = append(results, entry)
 	}
+	global := 0
+	if res, err := core.BackupGlobalForSchedule(ctx, cfg, client); err != nil {
+		failed++
+		results = append(results, map[string]any{"global": true, "status": "error", "error": err.Error()})
+	} else if res.Rules > 0 {
+		global = res.Rules
+		results = append(results, map[string]any{"global": true, "status": "ok", "rule_count": res.Rules, "dir": res.Dir})
+	}
 	// Mark the schedule as having "just run" even when some instances
 	// failed — the user explicitly asked for this fire, the timestamp
 	// is meaningful regardless of the per-instance outcome.
@@ -328,9 +336,10 @@ func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
 		_ = runs.SetLastRun(sched.ID, time.Now())
 	}
 	writeJSON(w, 200, map[string]any{
-		"ok":     ok,
-		"failed": failed,
-		"runs":   results,
+		"ok":           ok,
+		"failed":       failed,
+		"global_rules": global,
+		"runs":         results,
 	})
 }
 

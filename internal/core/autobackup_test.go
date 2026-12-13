@@ -205,7 +205,7 @@ func TestAutoBackupRetention(t *testing.T) {
 	// Scheduled retention keeps one scheduled snapshot and touches no
 	// automatic ones, which also may not count towards its floor.
 	backupFixture(t, cfg, 1, now, 400)
-	deleted, err := PruneInstanceBackups(cfg, 1, 0, 1, now)
+	deleted, err := PruneInstanceBackups(cfg, 1, 365, 1, now)
 	if err != nil {
 		t.Fatal(err)
 	}

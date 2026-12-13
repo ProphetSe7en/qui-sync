@@ -38,7 +38,9 @@ func instanceBackupDir(cfg *core.Config, instanceID int) string {
 func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 	idStr := r.PathValue("id")
 	instanceID, err := strconv.Atoi(idStr)
-	if err != nil || instanceID <= 0 {
+	if idStr == core.GlobalBackupName {
+		instanceID = core.GlobalBackupID
+	} else if err != nil || instanceID <= 0 {
 		writeErr(w, 400, fmt.Errorf("invalid instance id %q", idStr))
 		return
 	}
@@ -63,9 +65,29 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleGlobalRules tells the Backup tab whether this Qui has Global
+// rules and how many. A problem reading them comes back as error, so the
+// tab can show that they are not being backed up.
+func (s *Server) handleGlobalRules(w http.ResponseWriter, r *http.Request) {
+	client, err := s.newClient()
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	rules, err := client.ListGlobalAutomations(r.Context())
+	out := map[string]any{
+		"supported":  !errors.Is(err, core.ErrGlobalRulesUnsupported),
+		"rule_count": len(rules),
+	}
+	if err != nil && !errors.Is(err, core.ErrGlobalRulesUnsupported) {
+		out["error"] = err.Error()
+	}
+	writeJSON(w, 200, out)
+}
+
 type backupSummary struct {
-	ID         string `json:"id"` // <instance-id>/<timestamp>
-	InstanceID int    `json:"instance_id"`
+	ID         string `json:"id"`          // <instance-id>/<timestamp>, or global/<timestamp>
+	InstanceID int    `json:"instance_id"` // core.GlobalBackupID for the Global rules
 	Timestamp  string `json:"timestamp"`
 	RuleCount  int    `json:"rule_count"`
 	// Kind is "" for a manual or scheduled snapshot, otherwise
@@ -73,12 +95,13 @@ type backupSummary struct {
 	Kind string `json:"kind,omitempty"`
 }
 
-// handleListBackups returns all backups grouped by instance.
+// handleListBackups returns all backups grouped by instance id, with the
+// Global rules under "global".
 func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 	cfg := s.getConfig()
 	baseDir := backupsFullDir(cfg)
 
-	result := map[int][]backupSummary{}
+	result := map[string][]backupSummary{}
 
 	instanceDirs, err := os.ReadDir(baseDir)
 	if os.IsNotExist(err) {
@@ -95,9 +118,13 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		instID, err := strconv.Atoi(id.Name())
+		if id.Name() == core.GlobalBackupName {
+			instID, err = core.GlobalBackupID, nil
+		}
 		if err != nil {
 			continue
 		}
+		key := id.Name()
 		tsDirs, err := os.ReadDir(filepath.Join(baseDir, id.Name()))
 		if err != nil {
 			continue
@@ -120,7 +147,7 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 					count++
 				}
 			}
-			result[instID] = append(result[instID], backupSummary{
+			result[key] = append(result[key], backupSummary{
 				ID:         id.Name() + "/" + ts.Name(),
 				InstanceID: instID,
 				Timestamp:  ts.Name(),
@@ -129,7 +156,7 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		// Newest first.
-		core.SortBackupsNewestFirst(result[instID], func(b backupSummary) string { return b.Timestamp })
+		core.SortBackupsNewestFirst(result[key], func(b backupSummary) string { return b.Timestamp })
 	}
 
 	writeJSON(w, 200, result)
@@ -139,6 +166,9 @@ type restoreReq struct {
 	InstanceID       int    `json:"instance_id"` // source instance of the backup
 	Timestamp        string `json:"timestamp"`
 	TargetInstanceID int    `json:"target_instance_id"` // where to restore to
+	// Global restores a backup of the Global rules. The two instance ids
+	// are then left out.
+	Global bool `json:"global"`
 }
 
 // validBackupName is kept as a thin wrapper so the untrusted-input
@@ -153,7 +183,9 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	if req.InstanceID <= 0 || req.Timestamp == "" || req.TargetInstanceID <= 0 {
+	if req.Global && req.InstanceID == 0 && req.TargetInstanceID == 0 && req.Timestamp != "" {
+		req.InstanceID, req.TargetInstanceID = core.GlobalBackupID, core.GlobalBackupID
+	} else if req.Global || req.InstanceID <= 0 || req.Timestamp == "" || req.TargetInstanceID <= 0 {
 		writeErr(w, 400, fmt.Errorf("instance_id, timestamp, and target_instance_id are required"))
 		return
 	}

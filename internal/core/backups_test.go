@@ -55,8 +55,9 @@ func TestPruneRetentionDaysOnly(t *testing.T) {
 	}
 }
 
-// TestPruneKeepLastNOnly keeps the newest N regardless of age.
-func TestPruneKeepLastNOnly(t *testing.T) {
+// Zero days means never delete, also when there are more snapshots than
+// keepLastN.
+func TestPruneZeroDaysNeverDeletes(t *testing.T) {
 	cfg := newBackupTestCfg(t)
 	now := time.Now()
 	_ = backupFixture(t, cfg, 1, now, 0, 1, 2, 3, 4)
@@ -65,12 +66,12 @@ func TestPruneKeepLastNOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(deleted) != 2 { // 2 oldest evicted (3 and 4 days ago)
-		t.Errorf("expected 2 deletions, got %d: %v", len(deleted), deleted)
+	if len(deleted) != 0 {
+		t.Errorf("expected no deletions, got %d: %v", len(deleted), deleted)
 	}
 	remaining, _ := ListInstanceBackups(cfg, 1)
-	if len(remaining) != 3 { // newest 3 survive
-		t.Errorf("expected 3 remaining, got %d: %v", len(remaining), remaining)
+	if len(remaining) != 5 {
+		t.Errorf("expected 5 remaining, got %d: %v", len(remaining), remaining)
 	}
 }
 

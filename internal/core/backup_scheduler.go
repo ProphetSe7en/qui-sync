@@ -211,6 +211,23 @@ func (b *BackupScheduler) runOnce(ctx context.Context, scheduleID string) {
 		successCount++
 	}
 
+	if ctx.Err() != nil {
+		return
+	}
+	// Old Global snapshots are only pruned when this run made a new one.
+	// Otherwise they would run out one by one after the Global rules were
+	// deleted by mistake, or the API key lost access to them.
+	prune := append([]int(nil), instances...)
+	switch global, err := BackupGlobalForSchedule(ctx, cfg, client); {
+	case err != nil:
+		b.logger.Printf("%q: %v", sched.Name, err)
+		failCount++
+	case global.Rules > 0:
+		b.logger.Printf("%q: Global rules: %d rules → %s", sched.Name, global.Rules, global.Dir)
+		successCount++
+		prune = append(prune, GlobalBackupID)
+	}
+
 	// Prune AFTER the new snapshot lands so today's safety net is
 	// always inside the keepLastN floor. Snapshots on disk are not
 	// tagged by which schedule made them, so per-schedule retention
@@ -221,15 +238,15 @@ func (b *BackupScheduler) runOnce(ctx context.Context, scheduleID string) {
 	// every schedule covering this instance and prune once with that.
 	// The most-permissive retention wins, which is the only safe
 	// interpretation when storage is shared.
-	for _, instID := range instances {
+	for _, instID := range prune {
 		retDays, keepN := EffectiveRetentionForInstance(cfg, instID)
 		deleted, err := PruneInstanceBackups(cfg, instID, retDays, keepN, time.Now())
 		if err != nil {
-			b.logger.Printf("%q: prune instance %d failed (non-fatal): %v", sched.Name, instID, err)
+			b.logger.Printf("%q: prune %s failed (non-fatal): %v", sched.Name, backupScopeLabel(instID), err)
 			continue
 		}
 		if len(deleted) > 0 {
-			b.logger.Printf("%q: instance %d: pruned %d old snapshots (effective retention: %dd, keep %d)", sched.Name, instID, len(deleted), retDays, keepN)
+			b.logger.Printf("%q: %s: pruned %d old snapshots (effective retention: %dd, keep %d)", sched.Name, backupScopeLabel(instID), len(deleted), retDays, keepN)
 		}
 	}
 	b.logger.Printf("%q: run done: %d ok, %d failed", sched.Name, successCount, failCount)
@@ -241,6 +258,14 @@ func (b *BackupScheduler) runOnce(ctx context.Context, scheduleID string) {
 			b.logger.Printf("%q: persist last-run failed (non-fatal): %v", sched.Name, err)
 		}
 	}
+}
+
+// backupScopeLabel names what a snapshot covers, for the log.
+func backupScopeLabel(id int) string {
+	if id == GlobalBackupID {
+		return "Global rules"
+	}
+	return "instance " + itoa(id)
 }
 
 // SetRunStore wires the run-store post-construction. main.go calls
@@ -277,7 +302,10 @@ func findSchedule(cfg *Config, id string) (BackupSchedule, bool) {
 // keep blocking a daily-retention=7 schedule from pruning anything
 // past 365 days, defeating the toggle.
 //
-// Returns (0, 0) when no enabled schedule covers the instance —
+// A schedule with RetentionDays 0 never deletes anything, so it decides
+// alone: the result is (0, 0) however short the others are.
+//
+// Returns (0, 0) when no enabled schedule covers the instance too —
 // caller passes those to PruneInstanceBackups which is itself a no-op
 // for (0, 0).
 func EffectiveRetentionForInstance(cfg *Config, instanceID int) (retentionDays, keepLastN int) {
@@ -285,7 +313,8 @@ func EffectiveRetentionForInstance(cfg *Config, instanceID int) (retentionDays, 
 		if !s.Enabled {
 			continue
 		}
-		covers := false
+		// Every schedule backs up the Global rules.
+		covers := instanceID == GlobalBackupID
 		for _, id := range ResolveScheduleInstances(cfg, s) {
 			if id == instanceID {
 				covers = true
@@ -294,6 +323,9 @@ func EffectiveRetentionForInstance(cfg *Config, instanceID int) (retentionDays, 
 		}
 		if !covers {
 			continue
+		}
+		if s.RetentionDays <= 0 {
+			return 0, 0
 		}
 		if s.RetentionDays > retentionDays {
 			retentionDays = s.RetentionDays

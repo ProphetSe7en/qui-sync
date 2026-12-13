@@ -24,7 +24,7 @@ import (
 	"github.com/prophetse7en/qui-sync/ui"
 )
 
-const version = "0.6.14-dev"
+const version = "0.6.15-dev"
 
 func main() {
 	var (

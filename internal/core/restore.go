@@ -44,6 +44,12 @@ type RestoreResult struct {
 	// Errors names each rule that was not restored and why. Rule is the
 	// rule's name, or the snapshot file when the name could not be read.
 	Errors []RestoreError `json:"errors,omitempty"`
+	// Skipped names each rule left out on purpose and why: it was moved
+	// to Global since the backup, and Global rules cover every instance.
+	Skipped []RestoreError `json:"skipped,omitempty"`
+	// Warning is set when rules were created without knowing whether
+	// they already exist as Global rules.
+	Warning string `json:"warning,omitempty"`
 }
 
 // RestoreError is one rule a restore could not write.
@@ -57,7 +63,10 @@ func (r *RestoreResult) fail(rule string, err error) {
 	r.Errors = append(r.Errors, RestoreError{Rule: rule, Error: err.Error()})
 }
 
-// RestoreBackup writes the rules of one snapshot into a Qui instance.
+// RestoreBackup writes the rules of one snapshot into a Qui instance, or
+// the Global rules when both ids are GlobalBackupID. A Global snapshot
+// cannot go into an instance or the other way around.
+//
 // A rule that still exists in the target is replaced (by id when
 // restoring into the instance the backup came from, else by a name that
 // is unique on both sides); the rest are created. Every field in the snapshot is written, trackers and
@@ -71,7 +80,8 @@ func RestoreBackup(ctx context.Context, cfg *Config, client *QuiClient, sourceIn
 	if !ValidBackupName(name) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidBackupName, name)
 	}
-	if sourceInstanceID <= 0 || targetInstanceID <= 0 {
+	global := sourceInstanceID == GlobalBackupID && targetInstanceID == GlobalBackupID
+	if !global && (sourceInstanceID <= 0 || targetInstanceID <= 0) {
 		return nil, fmt.Errorf("%w: invalid instance id", ErrInvalidBackupName)
 	}
 	dir := filepath.Join(InstanceBackupDir(cfg, sourceInstanceID), name)
@@ -96,9 +106,35 @@ func RestoreBackup(ctx context.Context, cfg *Config, client *QuiClient, sourceIn
 		contents = append(contents, restoreFile{name: f.Name(), data: data, err: err})
 	}
 
-	liveRules, err := client.ListAutomations(ctx, targetInstanceID)
-	if err != nil {
+	var liveRules []Automation
+	if global {
+		if liveRules, err = client.ListGlobalAutomations(ctx); err != nil {
+			return nil, fmt.Errorf("Global rules: %w", err)
+		}
+	} else if liveRules, err = client.ListAutomations(ctx, targetInstanceID); err != nil {
 		return nil, fmt.Errorf("list automations (instance %d): %w", targetInstanceID, err)
+	}
+	create := func(payload []byte) error {
+		if global {
+			_, err := client.CreateGlobalAutomation(ctx, payload)
+			return err
+		}
+		_, err := client.CreateAutomation(ctx, targetInstanceID, payload)
+		return err
+	}
+	update := func(id int, payload []byte) error {
+		if global {
+			for _, lr := range liveRules {
+				if lr.ID == id {
+					var err error
+					if payload, err = withInstanceSelection(payload, lr.Raw); err != nil {
+						return err
+					}
+				}
+			}
+			return client.UpdateGlobalAutomation(ctx, id, payload)
+		}
+		return client.UpdateAutomation(ctx, targetInstanceID, id, payload)
 	}
 	backup, err := BackupBeforeWrite(ctx, cfg, targetInstanceID, liveRules, BackupKindBeforeRestore)
 	if err != nil {
@@ -204,23 +240,57 @@ func RestoreBackup(ctx context.Context, cfg *Config, client *QuiClient, sourceIn
 		}
 	}
 
+	// A rule that is gone from the instance because it was moved to
+	// Global still exists. Creating it again would give two copies, and
+	// the instance's copy beats the Global one. Checked before the
+	// first write, and only when a rule would be created. The id alone
+	// is not enough here either, for the same reason as above.
+	movedToGlobal := make([]bool, len(rules))
+	if !global && sourceInstanceID == targetInstanceID {
+		var globals map[int]Automation
+		checked := false
+		for i, r := range rules {
+			if target[i] != 0 || ambiguous[i] || r.id == 0 {
+				continue
+			}
+			if !checked {
+				globals, err = globalRulesByID(ctx, client)
+				if errors.Is(err, ErrGlobalRulesForbidden) {
+					// The key will not get access by trying again, and a
+					// deleted rule must still be restorable with it.
+					res.Warning = "qui-sync could not check whether the created rules were moved to Global in Qui: " + err.Error() + ". Look for duplicates under Global rules in Qui"
+				} else if err != nil {
+					return nil, fmt.Errorf("could not check for rules moved to Global, nothing was changed in Qui: %w", err)
+				}
+				checked = true
+			}
+			if g, ok := globals[r.id]; ok && sameNameAfterMove(g.Name, r.name) {
+				movedToGlobal[i] = true
+			}
+		}
+	}
+
 	for i, r := range rules {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
+		}
+		if movedToGlobal[i] {
+			res.Skipped = append(res.Skipped, RestoreError{Rule: r.label, Error: "it was moved to Global in Qui, so it was not created on the instance again"})
+			continue
 		}
 		if ambiguous[i] {
 			res.fail(r.label, fmt.Errorf("more than one rule is named %q, so it is not clear which one to replace; rename them in Qui, or restore into the instance the backup was taken from", r.name))
 			continue
 		}
 		if target[i] != 0 {
-			if err := client.UpdateAutomation(ctx, targetInstanceID, target[i], r.payload); err != nil {
+			if err := update(target[i], r.payload); err != nil {
 				res.fail(r.label, err)
 			} else {
 				res.Updated++
 			}
 			continue
 		}
-		if _, err := client.CreateAutomation(ctx, targetInstanceID, r.payload); err != nil {
+		if err := create(r.payload); err != nil {
 			res.fail(r.label, err)
 		} else {
 			res.Created++

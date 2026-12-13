@@ -10,7 +10,7 @@ A web UI for managing [Qui](https://github.com/autobrr/qui) automation rules as 
 
 - **Publish.** Pull automations from your Qui instances into a versioned git repo. Your tracker lists are replaced with placeholders for safe sharing. Push to GitHub when ready.
 - **Subscribe.** Pull someone else's repo into your Qui. Your trackers, enabled state, and intervals are preserved on every update.
-- **Backup & Restore.** Full 1:1 snapshots of every automation in a Qui instance. Run on a schedule or manually. Restore to the same instance, or migrate to a different one.
+- **Backup & Restore.** Full 1:1 snapshots of every automation in a Qui instance, and of your Global rules. Run on a schedule or manually. Restore to the same instance, or migrate to a different one.
 - **Auto-sync.** Keep subscribed rules in sync automatically. Per-rule opt-in, so you choose what auto-updates and what stays manual.
 
 Files are organised as `<folder>/<Rule Name>.json`, the same convention used by community-maintained qui automation repos. qui-sync can read and write them interchangeably.

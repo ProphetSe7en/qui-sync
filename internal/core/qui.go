@@ -126,6 +126,11 @@ func (c *QuiClient) CreateAutomation(ctx context.Context, instanceID int, payloa
 	if err != nil {
 		return 0, err
 	}
+	return decodeCreatedID(body)
+}
+
+// decodeCreatedID reads the new rule's id from Qui's create response.
+func decodeCreatedID(body []byte) (int, error) {
 	var resp struct {
 		ID int `json:"id"`
 	}
@@ -209,6 +214,11 @@ func (c *QuiClient) ListAutomations(ctx context.Context, instanceID int) ([]Auto
 	if err != nil {
 		return nil, err
 	}
+	return decodeAutomations(body)
+}
+
+// decodeAutomations reads a list of rules as Qui returns it.
+func decodeAutomations(body []byte) ([]Automation, error) {
 	// Qui has historically returned either a bare array or a wrapped object.
 	// Try array first, fall back to common wrapper shapes.
 	var arr []Automation
@@ -257,6 +267,15 @@ func (c *QuiClient) Ping(ctx context.Context) error {
 	return nil
 }
 
+// quiStatusError is an HTTP error status from Qui, for callers that
+// need to tell one status from another.
+type quiStatusError struct {
+	code int
+	msg  string
+}
+
+func (e *quiStatusError) Error() string { return e.msg }
+
 func (c *QuiClient) do(ctx context.Context, method, rawURL string, body io.Reader) ([]byte, error) {
 	if _, err := url.Parse(rawURL); err != nil {
 		return nil, fmt.Errorf("bad url: %w", err)
@@ -282,7 +301,10 @@ func (c *QuiClient) do(ctx context.Context, method, rawURL string, body io.Reade
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("%s %s: HTTP %d: %s", method, rawURL, resp.StatusCode, truncate(data, 300))
+		return nil, &quiStatusError{
+			code: resp.StatusCode,
+			msg:  fmt.Sprintf("%s %s: HTTP %d: %s", method, rawURL, resp.StatusCode, truncate(data, 300)),
+		}
 	}
 	return data, nil
 }

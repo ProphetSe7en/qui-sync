@@ -32,11 +32,16 @@ type fakeQui struct {
 	mu        sync.Mutex
 	instances map[int]string                 // id -> name
 	rules     map[int]map[int]map[string]any // instance -> rule id -> rule
-	nextID    int
-	requests  []fakeRequest
-	failPUT   map[int]bool // rule id -> PUT returns 500
-	failList  bool         // every list returns 500
-	listCalls int          // automation list GETs served so far
+	// global holds the Global rules. nil stands for a Qui older than
+	// Global rules, which answers 404. globalStatus, when set, is
+	// returned for every Global request instead.
+	global       map[int]map[string]any
+	globalStatus int
+	nextID       int
+	requests     []fakeRequest
+	failPUT      map[int]bool // rule id -> PUT returns 500
+	failList     bool         // every list returns 500
+	listCalls    int          // automation list GETs served so far
 	// failListFrom makes list calls fail from this call number on
 	// (counted by listCalls, 1-based); 0 turns it off.
 	failListFrom int
@@ -107,6 +112,11 @@ func (f *fakeQui) serve(w http.ResponseWriter, r *http.Request) {
 			out = append(out, map[string]any{"id": id, "name": name})
 		}
 		writeFakeJSON(w, out)
+		return
+	}
+
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/automations/global"); ok {
+		f.serveGlobal(w, r, strings.Trim(rest, "/"), body)
 		return
 	}
 
@@ -194,6 +204,82 @@ func (f *fakeQui) serve(w http.ResponseWriter, r *http.Request) {
 		// Qui has no single-rule GET; QuiClient must not need one.
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// serveGlobal is Qui's Global rules API. As in Qui, the list carries
+// willNotRunOn, and a save that sends it back is refused.
+func (f *fakeQui) serveGlobal(w http.ResponseWriter, r *http.Request, rid string, body map[string]any) {
+	if f.globalStatus != 0 {
+		http.Error(w, "no", f.globalStatus)
+		return
+	}
+	if f.global == nil {
+		http.NotFound(w, r)
+		return
+	}
+	for _, k := range []string{"willNotRunOn", "id", "createdAt", "updatedAt"} {
+		if _, ok := body[k]; ok {
+			http.Error(w, k+": unknown key", http.StatusBadRequest)
+			return
+		}
+	}
+	save := func(id int) {
+		rule := cloneMap(body)
+		rule["id"] = id
+		rule["createdAt"] = "2026-01-01T00:00:00Z"
+		rule["updatedAt"] = f.nextUpdatedAt()
+		f.global[id] = rule
+		writeFakeJSON(w, rule)
+	}
+	id, _ := strconv.Atoi(rid)
+	switch {
+	case r.Method == http.MethodGet && rid == "":
+		out := make([]map[string]any, 0, len(f.global))
+		for _, id := range sortedIDs(f.global) {
+			rule := cloneMap(f.global[id])
+			rule["willNotRunOn"] = []any{map[string]any{"instanceId": 1, "reason": "offline"}}
+			out = append(out, rule)
+		}
+		writeFakeJSON(w, out)
+	case r.Method == http.MethodPost && rid == "":
+		f.nextID++
+		save(f.nextID)
+	case r.Method == http.MethodPut && f.global[id] != nil:
+		save(id)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// addGlobal adds a Global rule and returns its id.
+func (f *fakeQui) addGlobal(rule map[string]any) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.global == nil {
+		f.global = map[int]map[string]any{}
+	}
+	f.nextID++
+	rule = cloneMap(rule)
+	rule["id"] = f.nextID
+	rule["updatedAt"] = f.nextUpdatedAt()
+	f.global[f.nextID] = rule
+	return f.nextID
+}
+
+// moveToGlobal is Qui's "Move to Global": the rule keeps its id, leaves
+// the instance and is turned off.
+func (f *fakeQui) moveToGlobal(inst, id int, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.global == nil {
+		f.global = map[int]map[string]any{}
+	}
+	rule := cloneMap(f.rules[inst][id])
+	delete(rule, "instanceId")
+	rule["enabled"] = false
+	rule["name"] = name
+	f.global[id] = rule
+	delete(f.rules[inst], id)
 }
 
 // nextUpdatedAt returns a new updatedAt for each save, as Qui does, so

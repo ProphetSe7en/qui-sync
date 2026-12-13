@@ -36,6 +36,7 @@ function quiSyncApp() {
     // survives across Previews of the same batch — see syncSelectionToDiff
     // — and resets after a successful Commit. Default is "everything
     // included, no comments", matching pre-v0.4.1 behaviour.
+    seenMovedToGlobal: new Set(),
     excludedFromExport: new Set(),
     // Rule keys whose nested-field changes are expanded in the preview.
     expandedChangeDetails: new Set(),
@@ -120,7 +121,10 @@ function quiSyncApp() {
     hideExportHelp: localStorage.getItem('qui.hideExportHelp') === 'true',
     hideSyncHelp: localStorage.getItem('qui.hideSyncHelp') === 'true',
     hideBackupHelp: localStorage.getItem('qui.hideBackupHelp') === 'true',
-    expandedBackup: {},
+    // Global rules belong to no instance. In these maps and in
+    // /api/backups they sit under the key 'global'.
+    globalRules: { supported: false, rule_count: 0, error: '' },
+    expandedBackup: { global: false },
     backupList: {},      // instanceID -> [{id, timestamp, rule_count}]
     backupCounts: {},    // instanceID -> count
     backingUp: {},
@@ -847,10 +851,13 @@ function quiSyncApp() {
         // for one release; fix is just to consume body directly.
         const body = await this.apiFetch(`/api/backup/schedules/${encodeURIComponent(sched.id)}/run`, { method: 'POST' });
         if (body && body.failed > 0) {
-          this.toast('error', `Run done: ${body.ok} ok, ${body.failed} failed`);
+          const why = (body.runs || []).filter((x) => x.status === 'error').map((x) => x.error);
+          this.toast('error', `Run done: ${body.ok} ok, ${body.failed} failed. ` + why.join('. '));
         } else {
           const ok = (body && body.ok) || 0;
-          this.toast('info', `Run done: ${ok} instance${ok === 1 ? '' : 's'} backed up`);
+          const g = (body && body.global_rules) || 0;
+          this.toast('info', `Run done: ${ok} instance${ok === 1 ? '' : 's'}` +
+            (g ? ` and ${g} Global rule${g === 1 ? '' : 's'}` : '') + ' backed up');
         }
         await this.loadBackups();
         await this.loadSchedules();
@@ -913,6 +920,10 @@ function quiSyncApp() {
               _restoreTarget: id,
             });
           }
+        }
+        // Every schedule backs up the Global rules too.
+        for (const bk of body.global || []) {
+          entries.push({ ...bk, _global: true, _instance_name: 'Global rules' });
         }
         // Same order as the server: by second, then by the sequence
         // number of snapshots taken in the same second ("-2", "-10").
@@ -1102,9 +1113,27 @@ function quiSyncApp() {
       if (this.expandedBackup[id] && !this.backupList[id]) this.loadBackups();
     },
 
+    async loadGlobalRules() {
+      try {
+        const g = await this.apiFetch('/api/backup/global');
+        this.globalRules = { supported: !!g.supported, rule_count: g.rule_count || 0, error: g.error || '' };
+      } catch (_) {
+        // Qui is not set up or not reachable. The instance list says so.
+      }
+    },
+
+    // showGlobalRules: an older Qui has no Global rules, so the row only
+    // shows there when an earlier backup of them exists.
+    showGlobalRules() {
+      return this.globalRules.supported || (this.backupCounts.global || 0) > 0;
+    },
+
     async loadBackups() {
+      this.loadGlobalRules();
       try {
         const data = await this.apiFetch('/api/backups');
+        this.backupList.global = data.global || [];
+        this.backupCounts.global = this.backupList.global.length;
         for (const inst of this.instances) {
           const id = inst.qui_instance_id;
           this.backupList[id] = data[id] || [];
@@ -1117,6 +1146,31 @@ function quiSyncApp() {
       } catch (e) {
         this.toast('error', 'Load backups: ' + e.message);
       }
+    },
+
+    async createGlobalBackup() {
+      this.backingUp.global = true;
+      try {
+        const r = await this.apiFetch('/api/backup/global', { method: 'POST' });
+        this.toast('info', 'Backup created: ' + r.rule_count + ' Global rule' + (r.rule_count === 1 ? '' : 's'));
+        await this.loadBackups();
+      } catch (e) {
+        this.toast('error', 'Backup failed: ' + e.message);
+      } finally {
+        this.backingUp.global = false;
+      }
+    },
+
+    async restoreGlobalBackup(bk) {
+      const ok = await this.confirm({
+        title: 'Restore Global rules?',
+        body: 'Restore ' + bk.rule_count + ' Global rule' + (bk.rule_count === 1 ? '' : 's') + ' from backup ' + this.backupLabel(bk.timestamp) + '.\n\n' +
+              'Global rules run on every instance, and a rule that was on in the backup is turned on again.\n\n' +
+              'A rule that still exists is replaced: matched by id and name, or by a name only one rule has. The rest are created. The current Global rules are backed up first.',
+        confirmLabel: 'Restore',
+      });
+      if (!ok) return;
+      await this._runRestore({ global: true, timestamp: bk.timestamp });
     },
 
     async createBackup(inst) {
@@ -1162,19 +1216,24 @@ function quiSyncApp() {
         confirmLabel: isCrossInstance ? 'Migrate' : 'Restore',
       });
       if (!ok) return;
+      await this._runRestore({
+        instance_id: sourceInstanceID,
+        timestamp: bk.timestamp,
+        target_instance_id: bk._restoreTarget,
+      });
+    },
+
+    async _runRestore(req) {
       this.restoringBackup = true;
       try {
         const r = await this.apiFetch('/api/backup/restore', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            instance_id: sourceInstanceID,
-            timestamp: bk.timestamp,
-            target_instance_id: bk._restoreTarget,
-          }),
+          body: JSON.stringify(req),
         });
         const summary = 'Restored: ' + r.created + ' created, ' + r.updated + ' updated' +
                   (r.failed ? ', ' + r.failed + ' failed' : '') +
+                  (r.skipped ? ', ' + r.skipped.length + ' skipped' : '') +
                   (r.backup ? '. Previous rules saved as backup ' + this.backupLabel(r.backup) : '');
         await this.loadBackups();
         // Rules the restore created have new ids in Qui. Planning again
@@ -1182,17 +1241,17 @@ function quiSyncApp() {
         // Only plans still set to the restored instance: planSub plans
         // against the instance chosen in the "Sync to" picker.
         for (const [slug, plan] of Object.entries(this.planBySub)) {
-          if (plan && plan.qui_instance_id === bk._restoreTarget &&
-              this.selectedInstanceBySub[slug] === bk._restoreTarget) {
+          if (plan && plan.qui_instance_id === req.target_instance_id &&
+              this.selectedInstanceBySub[slug] === req.target_instance_id) {
             this.planSub(slug);
           }
         }
-        if (r.failed) {
-          const lines = (r.errors || []).map((e) => '• ' + e.rule + ': ' + e.error);
+        if (r.failed || r.skipped || r.warning) {
+          const lines = [...(r.errors || []), ...(r.skipped || [])].map((e) => '• ' + e.rule + ': ' + e.error);
           // Not awaited: the dialog only reports, nothing waits on it.
           this.confirm({
-            title: 'Some rules were not restored',
-            body: summary + '.\n\n' + lines.join('\n'),
+            title: r.failed || r.skipped ? 'Some rules were not restored' : 'Restored, with a warning',
+            body: [summary + '.', lines.join('\n'), r.warning ? r.warning + '.' : ''].filter(Boolean).join('\n\n'),
             confirmLabel: 'OK',
             cancelLabel: '',
           });
@@ -2959,6 +3018,32 @@ function quiSyncApp() {
       return changes.map((c) => this.fieldChangeText(c)).join('\n');
     },
 
+    // The preview lists rules that left Qui in two groups: deleted ones,
+    // which are archived, and ones moved to Global (or that may have
+    // been), which are not unless the user ticks them.
+    archivedList() {
+      return ((this.diff && this.diff.removed) || []).filter((e) => !e.moved_to_global && !e.global_unknown);
+    },
+    movedToGlobalList() {
+      return ((this.diff && this.diff.removed) || []).filter((e) => e.moved_to_global || e.global_unknown);
+    },
+    movedToGlobalGroups() {
+      const keep = 'Left unticked, the shared version stays in the repository as it is. Tick a rule to archive it, which stops sharing it.';
+      const list = this.movedToGlobalList();
+      const unknown = list.filter((e) => e.global_unknown);
+      return [
+        {
+          key: 'moved', title: 'made Global in Qui', entries: list.filter((e) => !e.global_unknown),
+          text: 'You moved these rules to Global in Qui, and qui-sync cannot share Global rules yet. ' + keep,
+        },
+        {
+          key: 'unknown', title: 'deleted or made Global in Qui', entries: unknown,
+          text: 'These rules are no longer on the instance, and qui-sync could not check whether you deleted them or moved them to Global: ' +
+            (unknown.length ? unknown[0].global_unknown : '') + '. ' + keep,
+        },
+      ].filter((g) => g.entries.length);
+    },
+
     isExcludedFromExport(e) {
       return this.excludedFromExport.has(this.ruleKey(e));
     },
@@ -3011,6 +3096,14 @@ function quiSyncApp() {
     syncSelectionToDiff() {
       const valid = new Set(this.diffRuleKeys());
       const newSet = new Set();
+      // A rule moved to Global starts unticked, since archiving its file
+      // takes it away from everyone who subscribes. Only the first time
+      // it shows up, so a tick survives a new preview.
+      const moved = this.movedToGlobalList().map((e) => this.ruleKey(e));
+      for (const k of moved) {
+        if (!this.seenMovedToGlobal.has(k)) newSet.add(k);
+      }
+      this.seenMovedToGlobal = new Set(moved);
       for (const k of this.excludedFromExport) {
         if (valid.has(k)) newSet.add(k);
       }
@@ -3033,6 +3126,7 @@ function quiSyncApp() {
     // just confuse the next batch.
     resetExportSelection() {
       this.excludedFromExport = new Set();
+      this.seenMovedToGlobal = new Set();
       this.exportComments = {};
       this.expandedExportComment = {};
     },
@@ -3106,6 +3200,10 @@ function quiSyncApp() {
         if (Object.keys(commentsPayload).length > 0) {
           req.comments = commentsPayload;
         }
+        // Ticked rules from the Global groups. Sent apart from include,
+        // so a rule moved after the preview is never archived unseen.
+        const archiveMoved = this.movedToGlobalList().map((e) => this.ruleKey(e)).filter((k) => includedSet.has(k));
+        if (archiveMoved.length > 0) req.archive_moved = archiveMoved;
         // Rules changed on GitHub that the user chose to publish their
         // own version over. The backend leaves every other one alone.
         if (overwriteEntries.length > 0) {

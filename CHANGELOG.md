@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.6.15-dev
+
+### Added
+
+- **Backup and restore for Global rules.** Qui 1.38 added rules that run on every instance, and backups did not include them. They now have their own row on the Backup tab, and every schedule backs them up too. If your Qui API key is limited to certain instances, Qui does not give it Global rules, and the row says so.
+
+### Changed
+
+- **Rules you move to Global in Qui are no longer treated as deleted.** Publish lists them on their own and leaves the shared version in the repository unless you choose to archive it. Restoring an older backup leaves them out, so the rule does not end up on the instance as well.
+
+### Fixed
+
+- **Two schedules set to the same time** no longer report a failed backup for an instance they both cover.
+- **"Delete after 0 days" now means never, as the form says.** Backups beyond the "keep at least" number were still deleted. If another schedule covers the same instance and deletes after a number of days, the backups are kept too.
+
 ## v0.6.14-dev
 
 ### Changed

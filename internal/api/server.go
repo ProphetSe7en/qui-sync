@@ -192,6 +192,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 
 	// Backup & Restore.
 	mux.HandleFunc("POST /api/backup/{id}", s.handleCreateBackup)
+	mux.HandleFunc("GET /api/backup/global", s.handleGlobalRules)
 	mux.HandleFunc("GET /api/backups", s.handleListBackups)
 	mux.HandleFunc("POST /api/backup/restore", s.handleRestoreBackup)
 	mux.HandleFunc("PUT /api/subscriptions/{slug}/rules/auto-sync", s.handleSetRuleAutoSync)

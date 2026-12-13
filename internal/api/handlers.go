@@ -896,6 +896,11 @@ type exportRequest struct {
 	// changed without going through Qui and which the user chose to
 	// publish their Qui version over. Ignored on preview.
 	Overwrite []string `json:"overwrite,omitempty"`
+
+	// ArchiveMoved lists rules (same keys as Include) that were moved to
+	// Global in Qui, or may have been, and whose file the user chose to
+	// archive. Ignored on preview.
+	ArchiveMoved []string `json:"archive_moved,omitempty"`
 }
 
 func (s *Server) doExport(w http.ResponseWriter, r *http.Request, dryRun bool) {
@@ -933,6 +938,12 @@ func (s *Server) doExport(w http.ResponseWriter, r *http.Request, dryRun bool) {
 		opts.Include = make(map[string]bool, len(req.Include))
 		for _, k := range req.Include {
 			opts.Include[k] = true
+		}
+	}
+	if !dryRun && len(req.ArchiveMoved) > 0 {
+		opts.ArchiveMoved = make(map[string]bool, len(req.ArchiveMoved))
+		for _, k := range req.ArchiveMoved {
+			opts.ArchiveMoved[k] = true
 		}
 	}
 	if !dryRun && len(req.Overwrite) > 0 {

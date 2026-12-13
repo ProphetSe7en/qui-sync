@@ -433,9 +433,9 @@
               Uncheck a row to leave it for next time. Click 💬 to add a reason for one rule. It goes into CHANGELOG.md and the git commit message.
             </div>
 
-            <div x-show="diff.added.length">
+            <div x-show="(diff.added || []).length">
               <div class="diff-section-header diff-add">
-                <span>+ <span x-text="diff.added.length"></span> added</span>
+                <span>+ <span x-text="(diff.added || []).length"></span> added</span>
                 <button type="button" class="diff-section-toggle"
                         @click="toggleSectionExclude(diff.added)"
                         x-text="sectionAllExcluded(diff.added) ? 'Include all' : 'Exclude all'"></button>
@@ -465,9 +465,9 @@
               </ul>
             </div>
 
-            <div x-show="diff.updated.length">
+            <div x-show="(diff.updated || []).length">
               <div class="diff-section-header diff-update">
-                <span>~ <span x-text="diff.updated.length"></span> updated</span>
+                <span>~ <span x-text="(diff.updated || []).length"></span> updated</span>
                 <button type="button" class="diff-section-toggle"
                         @click="toggleSectionExclude(diff.updated)"
                         x-text="sectionAllExcluded(diff.updated) ? 'Include all' : 'Exclude all'"></button>
@@ -514,9 +514,9 @@
               </ul>
             </div>
 
-            <div x-show="diff.renamed.length">
+            <div x-show="(diff.renamed || []).length">
               <div class="diff-section-header diff-rename">
-                <span>R <span x-text="diff.renamed.length"></span> renamed</span>
+                <span>R <span x-text="(diff.renamed || []).length"></span> renamed</span>
                 <button type="button" class="diff-section-toggle"
                         @click="toggleSectionExclude(diff.renamed)"
                         x-text="sectionAllExcluded(diff.renamed) ? 'Include all' : 'Exclude all'"></button>
@@ -546,15 +546,15 @@
               </ul>
             </div>
 
-            <div x-show="diff.removed.length">
+            <div x-show="archivedList().length">
               <div class="diff-section-header diff-remove">
-                <span>⌫ <span x-text="diff.removed.length"></span> archived (moved to <code>archive/</code>)</span>
+                <span>⌫ <span x-text="archivedList().length"></span> archived (moved to <code>archive/</code>)</span>
                 <button type="button" class="diff-section-toggle"
-                        @click="toggleSectionExclude(diff.removed)"
-                        x-text="sectionAllExcluded(diff.removed) ? 'Include all' : 'Exclude all'"></button>
+                        @click="toggleSectionExclude(archivedList())"
+                        x-text="sectionAllExcluded(archivedList()) ? 'Include all' : 'Exclude all'"></button>
               </div>
               <ul>
-                <template x-for="e in (diff.removed || [])" :key="ruleKey(e)">
+                <template x-for="e in archivedList()" :key="ruleKey(e)">
                   <li class="diff-row" :class="{'is-excluded': isExcludedFromExport(e)}">
                     <input type="checkbox"
                            :checked="!isExcludedFromExport(e)"
@@ -578,12 +578,47 @@
               </ul>
             </div>
 
+            <template x-for="g in movedToGlobalGroups()" :key="g.key">
+            <div>
+              <div class="diff-section-header diff-move">
+                <span><span x-text="g.entries.length"></span> <span x-text="g.title"></span></span>
+                <button type="button" class="diff-section-toggle"
+                        @click="toggleSectionExclude(g.entries)"
+                        x-text="sectionAllExcluded(g.entries) ? 'Include all' : 'Exclude all'"></button>
+              </div>
+              <p class="dim" style="font-size:var(--font-xs); margin:4px 0 8px; line-height:1.5" x-text="g.text"></p>
+              <ul>
+                <template x-for="e in g.entries" :key="ruleKey(e)">
+                  <li class="diff-row">
+                    <input type="checkbox"
+                           :checked="!isExcludedFromExport(e)"
+                           @change="toggleExportEntry(e)"
+                           title="Archive this rule in the next Commit export">
+                    <span class="diff-row-content">
+                      <span x-text="e.Category"></span>/<b x-text="e.Slug"></b>: <span x-text="e.Name"></span>
+                    </span>
+                    <button type="button" class="diff-comment-btn"
+                            :class="{'has-comment': hasExportComment(e)}"
+                            @click="toggleExportComment(e)"
+                            :title="hasExportComment(e) ? 'Edit reason' : 'Add reason (optional)'">💬</button>
+                    <div class="diff-comment-editor" x-show="expandedExportComment[ruleKey(e)]">
+                      <textarea rows="2"
+                                :value="exportCommentFor(e)"
+                                @input="setExportComment(e, $event.target.value)"
+                                placeholder="Why archive this? (optional)"></textarea>
+                    </div>
+                  </li>
+                </template>
+              </ul>
+            </div>
+            </template>
+
             <div x-show="diff.moved && diff.moved.length">
               <div class="diff-section-header diff-move">
-                <span>↦ <span x-text="diff.moved.length"></span> moved</span>
+                <span>↦ <span x-text="(diff.moved || []).length"></span> moved</span>
                 <button type="button" class="diff-section-toggle"
                         @click="toggleSectionExclude(diff.moved)"
-                        x-text="sectionAllExcluded(diff.moved) ? 'Include all' : 'Exclude all'"></button>
+                        x-text="sectionAllExcluded(diff.moved || []) ? 'Include all' : 'Exclude all'"></button>
               </div>
               <ul>
                 <template x-for="e in (diff.moved || [])" :key="ruleKey(e)">
@@ -922,7 +957,7 @@
   <!-- BACKUP TAB -->
   <section x-show="tab==='backup'">
     <h1 class="page-title">Backup &amp; Restore</h1>
-    <p class="page-subtitle">Full 1:1 snapshots of every automation in a Qui instance, with trackers, enabled state and everything else preserved. Restore to the same instance or migrate to a different one.</p>
+    <p class="page-subtitle">Full 1:1 snapshots of every automation in a Qui instance, and of your Global rules, with trackers, enabled state and everything else preserved. Restore to the same instance or migrate to a different one.</p>
 
     <!-- Setup-needed banner — same shape as the Settings tab so users
          landing on the default Backup tab see immediately when Qui
@@ -941,7 +976,7 @@
         <div style="flex:1; font-size:var(--font-sm); color:var(--text-secondary); line-height:1.6">
           Backups protect your Qui automations so you can recover if something goes wrong.
           <br><br>
-          <b>Schedules.</b> Set up once, run on their own. Give it a name, choose which instances to back up, and how often (every day at 03:00, twice a week, every 6 hours, etc.). Each fire makes a complete snapshot.
+          <b>Schedules.</b> Set up once, run on their own. Give it a name, choose which instances to back up, and how often (every day at 03:00, twice a week, every 6 hours, etc.). Each fire makes a complete snapshot, and Global rules are always included.
           <br>
           <b>Manual backup.</b> Snapshot one instance right now. Useful before a risky change.
           <br><br>
@@ -982,7 +1017,7 @@
                 <span class="dim"
                       x-text="!sched.enabled ? 'paused' : (sched.next_run_at ? relativeTime(sched.next_run_at) : '—')"></span>
                 <span class="dim"
-                      x-text="(sched.keep_last_n || 0) + ' kept, delete after ' + (sched.retention_days || 0) + 'd'"></span>
+                      x-text="sched.retention_days ? (sched.keep_last_n || 0) + ' kept, delete after ' + sched.retention_days + 'd' : 'never deleted'"></span>
                 <span>
                   <span class="badge" :class="sched.enabled ? 'badge-green' : ''"
                         x-text="sched.enabled ? 'enabled' : 'paused'"></span>
@@ -1037,6 +1072,50 @@
       <div class="panel-body" style="padding:0">
         <template x-if="instances.length === 0">
           <div class="empty">No Qui instances configured. Add one on the Publish tab first.</div>
+        </template>
+
+        <template x-if="showGlobalRules()">
+          <div class="instance-row">
+            <div class="instance-head" style="display:flex; align-items:center; gap:12px; padding:12px 16px; cursor:pointer"
+                 @click="toggleBackupInstance('global')">
+              <span class="chev" :class="expandedBackup.global && 'chev-open'">▸</span>
+              <span style="font-weight:500">Global rules</span>
+              <span class="dim" x-show="!globalRules.error" x-text="globalRules.rule_count + ' rule' + (globalRules.rule_count === 1 ? '' : 's')"></span>
+              <span class="dim" style="font-size:var(--font-xs)" x-show="backupCounts.global"
+                    x-text="backupCounts.global + ' backup' + (backupCounts.global === 1 ? '' : 's')"></span>
+              <span style="color:var(--accent-amber); font-size:var(--font-xs)" x-show="globalRules.error"
+                    x-text="'Not backed up: ' + globalRules.error"></span>
+              <span style="margin-left:auto">
+                <button class="btn btn-sm btn-primary" @click.stop="createGlobalBackup()"
+                        :disabled="!!backingUp.global || !globalRules.rule_count"
+                        :title="globalRules.rule_count ? '' : 'No Global rules to back up'">Backup now</button>
+              </span>
+            </div>
+            <div class="instance-body" x-show="expandedBackup.global" x-transition>
+              <template x-if="!backupList.global || backupList.global.length === 0">
+                <div class="empty" style="padding:16px">No backups of the Global rules yet.</div>
+              </template>
+              <template x-if="backupList.global && backupList.global.length > 0">
+                <table class="table">
+                  <thead>
+                    <tr><th>Timestamp</th><th>Rules</th><th style="width:100px"></th></tr>
+                  </thead>
+                  <tbody>
+                    <template x-for="bk in backupList.global" :key="bk.id">
+                      <tr>
+                        <td x-text="backupLabel(bk.timestamp)"></td>
+                        <td x-text="bk.rule_count + ' rule' + (bk.rule_count === 1 ? '' : 's')"></td>
+                        <td>
+                          <button class="btn btn-sm" @click="restoreGlobalBackup(bk)"
+                                  :disabled="restoringBackup">Restore</button>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </template>
+            </div>
+          </div>
         </template>
 
         <template x-for="inst in instances" :key="'bk-' + inst.qui_instance_id">
@@ -1170,7 +1249,7 @@
               </template>
               <p class="dim" style="font-size:var(--font-xs); margin-top:6px; line-height:1.4">
                 Pick the specific instances this schedule covers, or leave them all unchecked to back up
-                every configured instance (including any added later).
+                every configured instance (including any added later). Global rules are always backed up.
               </p>
             </div>
 
@@ -1219,7 +1298,7 @@
         <div class="modal-title">Backup history: <span x-text="historyModal.scheduleName"></span></div>
         <div class="modal-body">
           <p class="dim" style="font-size:var(--font-sm)">
-            All snapshots on disk for the instances this schedule covers.
+            All snapshots on disk for the instances this schedule covers, and for the Global rules.
             Other schedules sharing the same instances may have contributed.
           </p>
           <template x-if="historyModal.entries.length === 0">
@@ -1246,7 +1325,8 @@
                         </td>
                     <td x-text="bk.rule_count + ' rules'"></td>
                     <td>
-                      <select class="input" style="width:100%; font-size:var(--font-xs)"
+                      <span class="dim" x-show="bk._global">Global rules</span>
+                      <select class="input" style="width:100%; font-size:var(--font-xs)" x-show="!bk._global"
                               x-model.number="bk._restoreTarget">
                         <template x-for="ri in instances" :key="'hist-rt-' + ri.qui_instance_id">
                           <option :value="ri.qui_instance_id"
@@ -1255,8 +1335,8 @@
                       </select>
                     </td>
                     <td>
-                      <button class="btn btn-sm" @click="restoreBackup(bk.instance_id, bk)"
-                              :disabled="!bk._restoreTarget || restoringBackup">Restore</button>
+                      <button class="btn btn-sm" @click="bk._global ? restoreGlobalBackup(bk) : restoreBackup(bk.instance_id, bk)"
+                              :disabled="(!bk._global && !bk._restoreTarget) || restoringBackup">Restore</button>
                     </td>
                   </tr>
                 </template>
