@@ -28,7 +28,7 @@ RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/qui-sync-server ./cmd/server
 
 # -----------------------------------------------------------------------------
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 # Runtime deps: ca-certificates (HTTPS to Qui), git (for sync subscriptions),
 # tzdata (timestamps in changelog), su-exec (drop privileges in entrypoint).
