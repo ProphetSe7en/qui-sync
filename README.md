@@ -19,7 +19,7 @@ Files are organised as `<folder>/<Rule Name>.json`, the same convention used by 
 
 1. Install the container ([Unraid](#unraid) or [Docker](#docker))
 2. Open `http://<your-ip>:6070`. The first run prompts you to create an admin user
-3. Log in, then Settings → enter Qui URL + API key → add instances
+3. Log in, then Settings → enter the Qui URL and an API key (see [Qui API key](#qui-api-key)) → add instances
 4. Start publishing, subscribing, or backing up
 
 For detailed walkthroughs of every feature, see **[How-To Guide](docs/how-to.md)**.
@@ -28,7 +28,7 @@ For detailed walkthroughs of every feature, see **[How-To Guide](docs/how-to.md)
 
 ### Unraid
 
-Place `my-qui-sync.xml` in `/boot/config/plugins/dockerMan/templates-user/`. Add Container from template.
+Search for **qui-sync** in Community Apps and install it.
 
 ### Docker
 
@@ -42,6 +42,46 @@ docker run -d --name qui-sync \
 ```
 
 No manual file editing needed. Config is auto-created on first run, and everything else is configured from the web UI.
+
+## Configuration
+
+### Environment variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `TZ` | `UTC` | Container time zone |
+| `PUID` | `99` | User ID for file ownership |
+| `PGID` | `100` | Group ID for file ownership |
+| `UMASK` | `002` | File creation mask |
+| `TRUSTED_NETWORKS` | *(empty)* | Addresses that may use qui-sync without a login. Comma-separated IPs or CIDRs. See [Login](#login). |
+| `TRUSTED_PROXIES` | *(empty)* | Your reverse proxy's address, so qui-sync sees the real address of each visitor. IPs or CIDRs. Only needed behind a reverse proxy. |
+
+All variables are optional.
+
+### Volumes and ports
+
+| | |
+|---|---|
+| `/config` | Settings, the Qui API key and login details |
+| `/data` | Your share repository, state, backups and the repositories you subscribe to |
+| `6070` | Web UI |
+
+The container has a healthcheck that checks that the web UI answers.
+
+### Qui API key
+
+qui-sync talks to Qui with an API key from Qui → Settings → API Keys. Do not use a Client Proxy key. In Qui 1.38 and newer you choose what a key may do: qui-sync needs at least **Instances: Read** and **Automations: Write**. Leave the key open to all instances if you back up or share Global rules, because Qui does not give Global rules to a key that is limited to certain instances.
+
+### Login
+
+On your first visit you create an admin user. By default qui-sync does not ask for a login from your local network: addresses such as `192.168.x.x`, `10.x.x.x` and `172.16.x.x` to `172.31.x.x` get in without one.
+
+That also covers a reverse proxy on the same machine or Docker network, so everyone who reaches qui-sync through the proxy would get in. Before you put qui-sync behind a reverse proxy, do one of these:
+
+- Set `TRUSTED_PROXIES` to the proxy's address. qui-sync then checks the real address of each visitor.
+- Add `authentication_required: enabled` to `/config/config.yml` and restart the container. Every visit then needs a login, also from your local network.
+
+To choose which addresses get in without a login, set `TRUSTED_NETWORKS`. Only those addresses, and the container itself, are let in.
 
 ## Data layout
 
@@ -58,6 +98,11 @@ No manual file editing needed. Config is auto-created on first run, and everythi
 
 - **Discord:** [`#qui-sync`](https://discordapp.com/channels/492590071455940612/1495687451531018352) on the [TRaSH Guides Discord](https://trash-guides.info/discord) (under Community Apps). Questions, usage help, feedback on the early-dev build.
 - **GitHub issues:** [prophetse7en/qui-sync/issues](https://github.com/prophetse7en/qui-sync/issues). Bug reports.
+- **Security issues:** see [SECURITY.md](SECURITY.md).
+
+## Acknowledgments
+
+- **[Qui](https://github.com/autobrr/qui)** by autobrr: the automation rules qui-sync publishes, subscribes to and backs up, and the API it talks to.
 
 ## Sponsoring
 

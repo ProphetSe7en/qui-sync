@@ -1,0 +1,30 @@
+name: Feature Request
+description: Suggest a new feature or an improvement for qui-sync
+labels: ['enhancement']
+body:
+  - type: checkboxes
+    attributes:
+      label: Existing issue check
+      description: Please search open and closed issues first, so the same idea is not suggested twice.
+      options:
+        - label: I searched and did not find an existing request for this
+          required: true
+  - type: textarea
+    attributes:
+      label: What problem are you trying to solve?
+      description: What gets in your way today?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What would you like to happen?
+      description: Describe the feature or the change.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Anything else
+      description: |
+        Screenshots, sketches, how other tools do it: anything that helps. You can drag and drop images into this field.
+    validations:
+      required: false

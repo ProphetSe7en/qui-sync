@@ -1,0 +1,62 @@
+name: Bug Report
+description: Report a bug or something that does not work as expected
+labels: ['bug']
+body:
+  - type: checkboxes
+    attributes:
+      label: Existing issue check
+      description: Please search open and closed issues first, so the same bug is not reported twice.
+      options:
+        - label: I searched and did not find an existing issue for this bug
+          required: true
+  - type: textarea
+    attributes:
+      label: What happens
+      description: Describe what you see.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What should happen instead
+      description: Describe what you expected.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How to reproduce it
+      description: List the steps that lead to the bug.
+      placeholder: |
+        1. Open the Subscribe tab
+        2. Click Apply on a rule
+        3. See the error
+    validations:
+      required: false
+  - type: textarea
+    attributes:
+      label: Your setup
+      description: |
+        The qui-sync version is shown under the name, top left in the web UI. The Qui version is in Qui's sidebar.
+      value: |
+        - qui-sync version and image tag (:latest or :dev):
+        - Qui version:
+        - OS (Unraid, Docker on Linux, ...):
+        - Behind a reverse proxy:
+        - Browser (only for a bug in the web UI):
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Container log
+      description: |
+        Reproduce the bug, then paste the lines from around that time. On Unraid, click the qui-sync icon and choose Logs. With Docker, run `docker logs qui-sync`. Check that no tokens or keys are in what you paste.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Anything else
+      description: |
+        Screenshots, the rule file involved, related issues: anything that helps. You can drag and drop images into this field.
+    validations:
+      required: false

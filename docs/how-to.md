@@ -42,6 +42,7 @@ You'll see a yellow "Setup needed" banner in Settings. That's expected, because 
 2. Under **Qui connection**, enter:
    - **URL:** Your Qui server URL (e.g. `http://192.168.1.100:7476`). No trailing slash.
    - **API key:** Your **full API key** from Qui → Settings → API Keys. **Not** a Client Proxy key. Those have limited permissions and will fail when qui-sync tries to create or update rules.
+     In Qui 1.38 and newer you choose what a key may do. qui-sync needs at least **Instances: Read** and **Automations: Write**. Leave the key open to all instances if you back up or share Global rules, because Qui does not give Global rules to a key that is limited to certain instances.
 3. Click **Save**.
 
 ### 4. Add your Qui instances

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.6.19-dev
+
+### Changed
+
+- **Settings says which rights the Qui API key needs.** In Qui 1.38 and newer you choose what a key may do; qui-sync needs at least Instances: Read and Automations: Write. The README and the how-to say the same.
+- **The README explains login and configuration:** the environment variables, the volumes, and what to set before you put qui-sync behind a reverse proxy.
+- **Bug reports and feature requests on GitHub now use a form.**
+- The image is built on Alpine 3.25, with golang.org/x/crypto 0.60.0.
+
 ## v0.6.18-dev
 
 ### Changed

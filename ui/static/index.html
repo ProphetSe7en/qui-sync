@@ -1507,7 +1507,8 @@
                    placeholder="Leave blank to keep the saved key (same URL only)"
                    autocomplete="new-password" data-1p-ignore data-lpignore="true" spellcheck="false">
             <div class="dim" style="font-size:var(--font-xs); margin-top:4px">
-              Use the <b>full API key</b> from Qui Settings → API Keys (not a Client Proxy key).
+              Use an API key from Qui Settings → API Keys (not a Client Proxy key).
+              In Qui 1.38 and newer it needs at least <b>Instances: Read</b> and <b>Automations: Write</b>.
               <br>Current key:
               <span x-show="config?.qui?.api_key_present" class="badge badge-green">present</span>
               <span x-show="config?.qui && !config.qui.api_key_present" class="badge badge-red">missing</span>
