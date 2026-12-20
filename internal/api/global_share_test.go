@@ -87,7 +87,8 @@ func TestGlobalFolderNameIsKept(t *testing.T) {
 func TestPlanAndApplyNeedAnInstance(t *testing.T) {
 	s, _ := newMaintainerServer(t)
 	for name, h := range map[string]http.HandlerFunc{"plan": s.handlePlanSubscription, "apply": s.handleApplySubscription} {
-		for _, body := range []string{`{"qui_instance_id":-1}`, `{}`} {
+		// -1 (Global) is valid for a subscription of Global rules alone.
+		for _, body := range []string{`{"qui_instance_id":-2}`, `{}`} {
 			w := httptest.NewRecorder()
 			if h(w, httptest.NewRequest("POST", "/", strings.NewReader(body))); w.Code != 400 {
 				t.Errorf("%s %s: %d", name, body, w.Code)

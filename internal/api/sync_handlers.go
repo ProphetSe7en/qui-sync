@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -43,6 +44,10 @@ type subscriptionSummary struct {
 	LastPullAt       string   `json:"last_pull_at,omitempty"`
 	RuleCount        int      `json:"rule_count"`      // rules with decisions in state
 	RepoRuleCount    int      `json:"repo_rule_count"` // rules found in the cloned repo
+	// GlobalOnly: every rule it takes is a Global rule, so Plan and Apply
+	// need no instance. HasGlobal: some of them are.
+	GlobalOnly bool `json:"global_only"`
+	HasGlobal  bool `json:"has_global"`
 }
 
 func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +94,9 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		}
+		global, total := core.SubscriptionGlobalRules(cloneDir, sub.TargetCategory)
+		sum.GlobalOnly = total > 0 && global == total
+		sum.HasGlobal = global > 0
 		if !sub.LastPullAt.IsZero() {
 			sum.LastPullAt = sub.LastPullAt.Format("2006-01-02T15:04:05Z")
 		}
@@ -492,7 +500,9 @@ func (s *Server) handlePlanSubscription(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, err)
 		return
 	}
-	if req.QuiInstanceID <= 0 {
+	// GlobalID syncs a subscription that holds only Global rules, which
+	// needs no instance; core refuses it for any other subscription.
+	if req.QuiInstanceID <= 0 && req.QuiInstanceID != core.GlobalID {
 		writeErr(w, 400, fmt.Errorf("qui_instance_id is required"))
 		return
 	}
@@ -506,7 +516,7 @@ func (s *Server) handlePlanSubscription(w http.ResponseWriter, r *http.Request) 
 	}
 	plan, err := core.PlanSync(r.Context(), cfg, client, state, slug, req.QuiInstanceID)
 	if err != nil {
-		writeErr(w, 500, err)
+		writeErr(w, syncErrStatus(err), err)
 		return
 	}
 	// Persist the target instance so auto-sync knows where to apply.
@@ -521,7 +531,9 @@ func (s *Server) handleApplySubscription(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, err)
 		return
 	}
-	if req.QuiInstanceID <= 0 {
+	// GlobalID syncs a subscription that holds only Global rules, which
+	// needs no instance; core refuses it for any other subscription.
+	if req.QuiInstanceID <= 0 && req.QuiInstanceID != core.GlobalID {
 		writeErr(w, 400, fmt.Errorf("qui_instance_id is required"))
 		return
 	}
@@ -535,7 +547,7 @@ func (s *Server) handleApplySubscription(w http.ResponseWriter, r *http.Request)
 	}
 	result, err := core.ApplySync(r.Context(), cfg, client, state, slug, req)
 	if err != nil {
-		writeErr(w, 500, err)
+		writeErr(w, syncErrStatus(err), err)
 		return
 	}
 	writeJSON(w, 200, result)
@@ -982,4 +994,12 @@ func (s *Server) handleListQuiRules(w http.ResponseWriter, r *http.Request) {
 		out = append(out, quiRuleBrief{QuiRuleID: r.ID, Name: r.Name})
 	}
 	writeJSON(w, 200, out)
+}
+
+// syncErrStatus is 400 for a sync the request itself got wrong, else 500.
+func syncErrStatus(err error) int {
+	if errors.Is(err, core.ErrNeedsInstance) {
+		return 400
+	}
+	return 500
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.20-dev
+
+### Changed
+
+- **A subscription with only Global rules no longer asks for an instance.** When a subscription follows the `global` folder, the Subscribe tab shows **Sync to: Global rules**, and Plan and Apply work without picking an instance. Auto-sync works the same way. Before, you had to pick an instance even though nothing was written to it.
+- **Subscriptions with both kinds of rules explain where the Global rules go:** to your Global rules, whatever instance you pick.
+- golang.org/x/crypto 0.61.0.
+
 ## v0.6.19-dev
 
 ### Changed

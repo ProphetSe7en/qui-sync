@@ -256,7 +256,7 @@ When you update an existing rule from a subscription, qui-sync does NOT blindly 
 
 1. **Expand** the subscription row.
 2. Click **Pull** to fetch the latest from the repo.
-3. Select which **Qui instance** to sync to from the dropdown.
+3. Select which **Qui instance** to sync to from the dropdown. Rules the maintainer shares as Global rules go to your Global rules, whatever instance you pick. A subscription that holds only Global rules, such as one that follows the `global` folder, shows **Sync to: Global rules** instead and needs no instance.
 4. Click **Plan** to preview.
 5. The plan table shows every rule in the repo:
    - **Category filter:** Click `movies` / `tv` / `misc` to filter. Only filtered rules are applied.

@@ -31,8 +31,13 @@ func newLiveRules(instanceID int, instance, global []Automation) *liveRules {
 	l := &liveRules{
 		byID:   map[int]Automation{},
 		where:  map[int]int{},
-		in:     map[int][]Automation{instanceID: instance, GlobalID: global},
-		byName: map[int]map[string][]Automation{instanceID: {}, GlobalID: {}},
+		in:     map[int][]Automation{GlobalID: global},
+		byName: map[int]map[string][]Automation{GlobalID: {}},
+	}
+	// A sync of Global rules alone has no instance.
+	if instanceID != GlobalID {
+		l.in[instanceID] = instance
+		l.byName[instanceID] = map[string][]Automation{}
 	}
 	for where, rules := range l.in {
 		for _, r := range rules {
@@ -402,4 +407,60 @@ func followMovedFile(ctx context.Context, cfg *Config, client *QuiClient, state 
 		return nil
 	}
 	return errors.New("Qui moved the rule to Global but does not list it there; plan again")
+}
+
+// listInstanceRules lists the rules on the instance a sync is for. A sync
+// of Global rules alone (instanceID GlobalID) has no instance.
+func listInstanceRules(ctx context.Context, client *QuiClient, instanceID int) ([]Automation, error) {
+	if instanceID == GlobalID {
+		return nil, nil
+	}
+	return client.ListAutomations(ctx, instanceID)
+}
+
+// SubscriptionGlobalRules counts the rules a subscription takes (the
+// folder it follows, or every folder) and how many of them are shared as
+// Global rules.
+func SubscriptionGlobalRules(cloneDir, category string) (global, total int) {
+	rules, err := listRepoRules(cloneDir)
+	if err != nil {
+		return 0, 0
+	}
+	for _, rr := range rules {
+		if category != "" && rr.Category != category {
+			continue
+		}
+		total++
+		if rr.Global {
+			global++
+		}
+	}
+	return global, total
+}
+
+// GlobalOnly reports whether every rule a subscription takes is shared as
+// a Global rule. Such a subscription needs no instance. A clone without
+// rules is not Global only.
+func GlobalOnly(cloneDir, category string) bool {
+	global, total := SubscriptionGlobalRules(cloneDir, category)
+	return total > 0 && global == total
+}
+
+// ErrNeedsInstance: a sync without an instance for a subscription whose
+// rules need one.
+var ErrNeedsInstance = errors.New("choose an instance to sync to")
+
+// checkGlobalOnlySync refuses a sync without an instance when the
+// subscription has rules that belong on one: rules outside a Global
+// folder, or rules it already placed on an instance.
+func checkGlobalOnlySync(cloneDir string, sub *SubscriptionStateData) error {
+	if !GlobalOnly(cloneDir, sub.TargetCategory) {
+		return fmt.Errorf("this subscription has rules that are not Global rules: %w", ErrNeedsInstance)
+	}
+	for repoPath, e := range sub.Rules {
+		if e != nil && e.LinkedAction != "" && e.QuiInstanceID > 0 {
+			return fmt.Errorf("%s is on instance %d in your Qui: %w", repoPath, e.QuiInstanceID, ErrNeedsInstance)
+		}
+	}
+	return nil
 }

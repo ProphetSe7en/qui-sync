@@ -578,7 +578,12 @@ func PlanSync(ctx context.Context, cfg *Config, client *QuiClient, state *Consum
 		return nil, fmt.Errorf("list repo rules: %w", err)
 	}
 
-	liveRules, err := client.ListAutomations(ctx, instanceID)
+	if instanceID == GlobalID {
+		if err := checkGlobalOnlySync(dir, sub); err != nil {
+			return nil, err
+		}
+	}
+	liveRules, err := listInstanceRules(ctx, client, instanceID)
 	if err != nil {
 		return nil, fmt.Errorf("list live automations: %w", err)
 	}
@@ -1058,6 +1063,11 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 	}
 
 	sub := state.SubscriptionSnapshot(slug)
+	if req.QuiInstanceID == GlobalID {
+		if err := checkGlobalOnlySync(dir, sub); err != nil {
+			return nil, err
+		}
+	}
 	target := make([]int, len(req.Decisions))
 	// Where this request writes, to back up those rules first. Moving a
 	// rule to Global takes it off the instance, so both count.
@@ -1090,7 +1100,7 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 	// once at apply-start and index by rule ID so every "update_existing"
 	// decision gets O(1) live-state lookup without issuing per-rule
 	// requests (which would all come back as HTTP 405 Method Not Allowed).
-	liveList, err := client.ListAutomations(ctx, req.QuiInstanceID)
+	liveList, err := listInstanceRules(ctx, client, req.QuiInstanceID)
 	if err != nil {
 		return nil, fmt.Errorf("list live automations: %w", err)
 	}
@@ -1109,7 +1119,7 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 	// fetched, so the snapshot is exactly what the writes start from.
 	// No backup, no writes: the caller gets an error and Qui is
 	// untouched.
-	if writes[req.QuiInstanceID] {
+	if req.QuiInstanceID != GlobalID && writes[req.QuiInstanceID] {
 		name, err := BackupBeforeWrite(ctx, cfg, req.QuiInstanceID, liveList, BackupKindBeforeSync)
 		if err != nil {
 			return nil, fmt.Errorf("backup before sync failed, nothing was changed in Qui: %w", err)
@@ -1277,7 +1287,7 @@ func ApplySync(ctx context.Context, cfg *Config, client *QuiClient, state *Consu
 		// requests when called from a UI batch.
 		var freshList, freshGlobal []Automation
 		var listErr error
-		if writes[req.QuiInstanceID] {
+		if req.QuiInstanceID != GlobalID && writes[req.QuiInstanceID] {
 			freshList, listErr = client.ListAutomations(ctx, req.QuiInstanceID)
 		}
 		if needGlobal && globalErr == nil {

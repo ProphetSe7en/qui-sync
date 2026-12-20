@@ -1462,6 +1462,14 @@ function quiSyncApp() {
         // of :disabled and other bindings that read the key.
         for (const sub of this.subscriptions) {
           if (!(sub.slug in this.selectedInstanceBySub)) this.selectedInstanceBySub[sub.slug] = 0;
+          // Global rules alone sync without an instance. A subscription
+          // that stopped being one (another folder, or a new pull) goes
+          // back to asking for an instance.
+          if (sub.global_only) {
+            this.selectedInstanceBySub[sub.slug] = this.GLOBAL_ID;
+          } else if (this.selectedInstanceBySub[sub.slug] === this.GLOBAL_ID) {
+            this.selectedInstanceBySub[sub.slug] = 0;
+          }
           if (!(sub.slug in this.expandedSub)) this.expandedSub[sub.slug] = false;
           if (!(sub.slug in this.loadingPlan)) this.loadingPlan[sub.slug] = false;
           if (!(sub.slug in this.applying)) this.applying[sub.slug] = false;
@@ -2743,6 +2751,7 @@ function quiSyncApp() {
         update: counts.update_existing,
         skip: counts.skip,
         globalCount: included.filter((r) => isGlobal(r) && r.action !== 'skip').length,
+        globalOnly: plan.qui_instance_id === this.GLOBAL_ID,
         upToDate,
         changed,
         waiting,

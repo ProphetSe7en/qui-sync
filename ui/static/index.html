@@ -1681,7 +1681,10 @@
 
             <div class="instance-body" x-show="expandedSub[sub.slug]" x-transition>
               <div class="sub-toolbar">
-                <label style="font-size:var(--font-sm)">Sync to:
+                <!-- A subscription of Global rules alone needs no instance. -->
+                <span style="font-size:var(--font-sm)" x-show="sub.global_only"
+                      title="Every rule in this subscription is a Global rule, so it goes to the Global rules in your Qui.">Sync to: <b>Global rules</b></span>
+                <label style="font-size:var(--font-sm)" x-show="!sub.global_only">Sync to:
                   <select class="input" style="margin-left:8px"
                           x-model.number="selectedInstanceBySub[sub.slug]">
                     <option :value="0">Select instance…</option>
@@ -1702,6 +1705,8 @@
                         :disabled="!planBySub[sub.slug] || applying[sub.slug]">
                   Apply selected
                 </button>
+                <span class="dim" style="font-size:var(--font-xs); margin-left:16px"
+                      x-show="sub.has_global && !sub.global_only">Global rules in this subscription go to your Global rules, whatever instance you pick.</span>
               </div>
 
               <template x-if="loadingPlan[sub.slug]">
@@ -2105,7 +2110,7 @@
               </template>
 
               <template x-if="!planBySub[sub.slug] && !loadingPlan[sub.slug]">
-                <div class="empty">Pick a Qui instance and click "Plan" to preview.</div>
+                <div class="empty" x-text="sub.global_only ? 'Click &quot;Plan&quot; to preview.' : 'Pick a Qui instance and click &quot;Plan&quot; to preview.'"></div>
               </template>
             </div>
           </div>
@@ -2322,7 +2327,8 @@
       <div class="modal-title">Apply to Qui?</div>
       <div class="modal-body">
         <p style="font-size:var(--font-sm); margin-bottom:12px">
-          This will write to Qui instance <b x-text="applyModal.instanceName"></b><span x-show="applyModal.globalCount"> and to your <b>Global rules</b> (<span x-text="applyModal.globalCount"></span> of the rules below)</span>:
+          <span x-show="!applyModal.globalOnly">This will write to Qui instance <b x-text="applyModal.instanceName"></b><span x-show="applyModal.globalCount"> and to your <b>Global rules</b> (<span x-text="applyModal.globalCount"></span> of the rules below)</span>:</span>
+          <span x-show="applyModal.globalOnly">This will write to your <b>Global rules</b> in Qui:</span>
         </p>
         <ul style="font-size:var(--font-sm); line-height:1.8">
           <li><b class="diff-add" x-text="applyModal.create"></b> new rules created (disabled by default; enable them in Qui)</li>
